@@ -3,10 +3,10 @@ package dev.ccomet.chanchanhi04.ui
 import android.animation.ValueAnimator
 import android.content.res.Configuration
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,10 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -66,7 +63,7 @@ private object IntroPresentation{
 }
 
 /** A single player owns the clock. Pausing freezes captions, artwork and the phone together. */
-@Composable fun IntroductionPreview(showTitle:Boolean=true,modifier:Modifier=Modifier){
+@Composable fun IntroductionPreview(showTitle:Boolean=true,modifier:Modifier=Modifier,onClose:(()->Unit)?=null){
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val context=LocalContext.current
     val accessibility=remember(context){context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)}
@@ -93,13 +90,37 @@ private object IntroPresentation{
     val frame=IntroTimeline.at(elapsed)
     val complete=elapsed>=IntroTimeline.durationMs
     SimulationPlayerLayout(modifier,heading={
-        if(showTitle)PageHeading("찬찬히 소개",IntroPresentation.Description)
+        if(showTitle)PageHeading("찬찬히 소개",IntroPresentation.Description,
+            action=onClose?.let{close->{InformationTextLink("소개로 돌아가기",close)}})
         else Text(IntroPresentation.Description,style=MaterialTheme.typography.bodyLarge)
     },scene={IntroSimulation(frame,it,motionEnabled=!reducedMotion)},caption=frame.caption,controls={
         SimulationTransport(playing,complete,frame.step!=IntroStep.INVOKE,frame.step!=IntroStep.COMPLETE,
             onPrevious={elapsed=IntroTimeline.previous(elapsed)},onNext={elapsed=IntroTimeline.next(elapsed)},
             onToggle={if(complete)elapsed=0;playing=if(complete)true else !playing})
     })
+}
+
+/** Introduces the practical result immediately and starts the longer explanation on request. */
+@Composable fun IntroductionOnboarding(modifier:Modifier=Modifier){
+    var showVideo by rememberSaveable{mutableStateOf(false)}
+    BackHandler(showVideo){showVideo=false}
+    if(showVideo){
+        IntroductionPreview(modifier=modifier,onClose={showVideo=false})
+    }else{
+        SimulationPlayerLayout(
+            modifier,
+            heading={
+                PageHeading("누를 곳을 알려드려요","“글자를 키워줘”라고 말하거나 써보세요."){
+                    InformationTextLink("예시 영상 보기"){showVideo=true}
+                }
+            },
+            scene={IntroSimulation(IntroFrame(IntroStep.DISPLAY,.4f),it.clearAndSetSemantics{
+                contentDescription="글자 크기 설정에서 다음에 누를 곳을 초록색 테두리로 표시한 예시"
+            },motionEnabled=false)},
+            caption=null,
+            controls={},
+        )
+    }
 }
 
 /** A locally rendered scene. It has no speech recognizer, network, permission or Settings action. */
@@ -165,18 +186,28 @@ private object IntroPresentation{
                 }else if(stage!=IntroStep.INVOKE){
                     val availableHeight=size.height
                     var sheetHeight by remember{mutableIntStateOf(0)}
-                    key("guidance-sheet",stage){AndroidView(factory={ctx->nativeDemoGuidance(ctx,frame)},modifier=Modifier.align(Alignment.BottomCenter).padding((Foundation.SheetMarginDp-Foundation.PanelShadowInsetDp).dp).fillMaxWidth().onGloballyPositioned{sheetHeight=it.size.height}.graphicsLayer{translationY=-(availableHeight-sheetHeight).coerceAtLeast(0).toFloat()*frame.dockProgress}.then(if(stage==IntroStep.THINKING)focusModifier()else Modifier))}
+                    AndroidView(factory={ctx->nativeDemoGuidance(ctx,frame)},modifier=Modifier.align(Alignment.BottomCenter)
+                        .padding((Foundation.PagePaddingDp-Foundation.PanelShadowInsetDp).dp).fillMaxWidth()
+                        .onGloballyPositioned{sheetHeight=it.size.height}
+                        .graphicsLayer{translationY=-(availableHeight-sheetHeight).coerceAtLeast(0).toFloat()*frame.dockProgress}
+                        .then(if(stage==IntroStep.THINKING)focusModifier()else Modifier),update={window->
+                        if(window.tag!=stage){
+                            window.tag=stage
+                            window.replaceBody(nativeDemoGuidanceBody(window.context,frame),animate=motionEnabled)
+                            window.thinkingSurface(stage==IntroStep.THINKING)
+                        }
+                    })
                 }
                 if(stage in setOf(IntroStep.REVIEW,IntroStep.FONT_SIZE)||stage.navigationStep){
                     target?.let{r->
-                        if(stage!=IntroStep.REVIEW)Box(Modifier.offset{IntOffset(r.left.roundToInt(),r.top.roundToInt())}.size(with(LocalDensity.current){r.width.toDp()},with(LocalDensity.current){r.height.toDp()})
-                            .border(Foundation.FocusStrokeDp.dp,Color(Foundation.Green),RoundedCornerShape(Foundation.FocusRadiusDp.dp)))
+                        if(stage!=IntroStep.REVIEW)Canvas(Modifier.matchParentSize()){drawGuideFocus(r)}
                         if(frame.showGestureGuide)DemoHand(frame,r,thumb,size)
                         if(frame.showUserTouch){
                             val point=if(stage==IntroStep.FONT_SIZE)thumb?:ContactPoint(r.center.x,r.center.y)else ContactPoint(r.center.x,r.center.y)
                             Canvas(Modifier.matchParentSize()){
-                                drawCircle(Color.White.copy(alpha=.8f),14.dp.toPx(),Offset(point.x,point.y))
-                                drawCircle(Color(Foundation.Ink).copy(alpha=.8f),14.dp.toPx(),Offset(point.x,point.y),style=Stroke(2.dp.toPx()))
+                                val radius=Foundation.ContactIndicatorRadiusDp.dp.toPx()
+                                drawCircle(Color(Foundation.GestureHandSurface),radius,Offset(point.x,point.y))
+                                drawCircle(Color(Foundation.GestureContact),radius,Offset(point.x,point.y),style=Stroke(Foundation.FocusStrokeDp.dp.toPx()))
                             }
                         }
                     }
@@ -214,15 +245,9 @@ private object IntroPresentation{
 /** Samsung's decorative three-button system bar; it never changes the device's navigation settings. */
 @Composable internal fun DemoGalaxyNavigation(){
     Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal=68.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-        repeat(3){button->Canvas(Modifier.size(24.dp)){
-            val ink=Color(Foundation.Ink);val stroke=1.8.dp.toPx()
-            fun point(x:Float,y:Float)=Offset(x.dp.toPx(),y.dp.toPx())
-            when(button){
-                0->listOf(6f,12f,18f).forEach{x->drawLine(ink,point(x,5f),point(x,19f),stroke,StrokeCap.Round)}
-                1->drawRoundRect(ink,point(5f,5f),Size(14.dp.toPx(),14.dp.toPx()),CornerRadius(3.dp.toPx()),style=Stroke(stroke))
-                else->{drawLine(ink,point(15f,5f),point(8f,12f),stroke,StrokeCap.Round);drawLine(ink,point(8f,12f),point(15f,19f),stroke,StrokeCap.Round)}
-            }
-        }}
+        for(glyph in listOf(Glyph.RECENTS,Glyph.HOME,Glyph.BACK)){
+            AppGlyph(glyph,Modifier.size(Foundation.CompactIconDp.dp),Color(Foundation.Ink))
+        }
     }
 }
 
@@ -230,8 +255,8 @@ private object IntroPresentation{
     Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.spacedBy(24.dp)){
         Text(time,style=MaterialTheme.typography.headlineLarge,modifier=Modifier.padding(top=16.dp))
         Row(horizontalArrangement=Arrangement.spacedBy(24.dp)){
-            Column(settings,horizontalAlignment=Alignment.CenterHorizontally){Surface(shape=RoundedCornerShape(20.dp),color=Color(if(pressed)Foundation.Selected else Foundation.Surface)){Box(Modifier.size(64.dp),contentAlignment=Alignment.Center){AppGlyph(Glyph.SETTINGS,Modifier.size(36.dp))}};Text("설정",style=MaterialTheme.typography.bodySmall)}
-            Column(horizontalAlignment=Alignment.CenterHorizontally){Surface(shape=RoundedCornerShape(20.dp),color=Color.White){Box(Modifier.size(64.dp),contentAlignment=Alignment.Center){AppGlyph(Glyph.PHOTOS,Modifier.size(36.dp))}};Text("갤러리",style=MaterialTheme.typography.bodySmall)}
+            Column(settings,horizontalAlignment=Alignment.CenterHorizontally){Surface(shape=MaterialTheme.shapes.medium,color=Color(if(pressed)Foundation.Selected else Foundation.Surface)){Box(Modifier.size(Foundation.TouchDp.dp),contentAlignment=Alignment.Center){AppGlyph(Glyph.SETTINGS,Modifier.size(Foundation.EmphasisIconDp.dp))}};Text("설정",style=MaterialTheme.typography.bodySmall)}
+            Column(horizontalAlignment=Alignment.CenterHorizontally){Surface(shape=MaterialTheme.shapes.medium,color=Color(Foundation.Surface)){Box(Modifier.size(Foundation.TouchDp.dp),contentAlignment=Alignment.Center){AppGlyph(Glyph.PHOTOS,Modifier.size(Foundation.EmphasisIconDp.dp))}};Text("갤러리",style=MaterialTheme.typography.bodySmall)}
         }
     }
 }
@@ -243,16 +268,20 @@ private object IntroPresentation{
     }
 }
 
-private fun nativeDemoGuidance(context:android.content.Context,frame:IntroFrame):View{
-    val box=nativeGuidancePanel(context)
-    val header=NativeSheetHeader(context,{},{})
-    box.addView(nativeGuidanceMessage(context,frame.instruction))
-    if(frame.overlayStep !in setOf(IntroStep.THINKING,IntroStep.COMPLETE)){
-        box.addView(NativeActionButton(context,"했어요",Glyph.CHECK,ActionStyle.PRIMARY){})
-        box.addView(NativeActionGroup(context,NativeActionButton(context,"다시 듣기",Glyph.REPEAT){},nativeEndGuidanceButton(context){}))
-    }else box.addView(nativeEndGuidanceButton(context){})
-    box.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-    return nativeGuidanceWindow(context,header,box)
+private fun nativeDemoGuidance(context:android.content.Context,frame:IntroFrame)=
+    nativeGuidanceWindow(context,NativeSheetHeader(context,{},{}),nativeDemoGuidanceBody(context,frame)).apply{
+        tag=frame.overlayStep
+        thinkingSurface(frame.overlayStep==IntroStep.THINKING)
+        importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+private fun nativeDemoGuidanceBody(context:android.content.Context,frame:IntroFrame)=nativeGuidancePanel(context).apply{
+    addView(when(frame.overlayStep){
+        IntroStep.THINKING->nativeGuidanceStatus(context,UiCopy.Thinking)
+        IntroStep.COMPLETE->nativeGuidancePraise(context)
+        else->nativeGuidanceMessage(context,frame.instruction)
+    })
+    if(frame.overlayStep==IntroStep.FONT_SIZE)addView(NativeActionButton(context,"했어요",Glyph.CHECK,ActionStyle.PRIMARY){})
 }
 
 @Composable private fun BoxScope.DemoHand(frame:IntroFrame,target:Rect,thumb:ContactPoint?,size:IntSize){

@@ -11,6 +11,8 @@ import androidx.core.content.ContextCompat
 import dev.ccomet.chanchanhi04.platform.AssistantService
 import dev.ccomet.chanchanhi04.platform.ScreenService
 
+enum class SettingsDestination { REQUESTED, SETTINGS_HOME, UNAVAILABLE }
+
 object SetupPermissions{
     fun read(context:Context)=SetupSnapshot(
         Settings.Secure.getString(context.contentResolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').mapNotNull(ComponentName::unflattenFromString).contains(ComponentName(context,ScreenService::class.java)),
@@ -38,10 +40,27 @@ object SetupPermissions{
         return searches.filter{info->owners.any{pm.checkSignatures(it,info.activityInfo.packageName)==PackageManager.SIGNATURE_MATCH}}
             .map{it.activityInfo.packageName}.toSet()
     }
-    fun open(context:Context,requirement:SetupRequirement):Boolean{
-        // Re-enter the requested destination instead of resurfacing an old nested settings page.
-        for(intent in intents(context,requirement))try{context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP));return true}catch(_:android.content.ActivityNotFoundException){}catch(_:SecurityException){}
-        return false
+    fun open(context:Context,requirement:SetupRequirement):Boolean = openDestination(context,requirement)!=SettingsDestination.UNAVAILABLE
+
+    fun openDestination(context:Context,requirement:SetupRequirement):SettingsDestination{
+        val destinations=intents(context,requirement)
+        if(destinations.any{launchSystemSettings(context,it)})return SettingsDestination.REQUESTED
+        if(destinations.isNotEmpty()&&launchSystemSettings(context,Intent(Settings.ACTION_SETTINGS)))return SettingsDestination.SETTINGS_HOME
+        return SettingsDestination.UNAVAILABLE
+    }
+
+    fun openDefaultApps(context:Context):SettingsDestination{
+        if(launchSystemSettings(context,Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)))return SettingsDestination.REQUESTED
+        if(launchSystemSettings(context,Intent(Settings.ACTION_SETTINGS)))return SettingsDestination.SETTINGS_HOME
+        return SettingsDestination.UNAVAILABLE
+    }
+
+    private fun launchSystemSettings(context:Context,intent:Intent):Boolean{
+        val info=context.packageManager.resolveActivity(intent,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo?:return false
+        if(!info.exported)return false
+        intent.setComponent(ComponentName(info.packageName,info.name))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return try{context.startActivity(intent);true}catch(_:android.content.ActivityNotFoundException){false}catch(_:SecurityException){false}
     }
     /** A new mission starts at the Settings home, with no old detail pages to back through. */
     fun openHome(context:Context):Boolean{

@@ -13,7 +13,7 @@ import androidx.compose.ui.text.style.TextAlign
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center){
         val content=if(constraints.hasBoundedHeight)Modifier.fillMaxSize()else Modifier.fillMaxWidth().heightIn(min=Foundation.SuccessMinHeightDp.dp)
         Column(content,verticalArrangement=Arrangement.spacedBy(Foundation.SectionGapDp.dp,Alignment.CenterVertically),horizontalAlignment=Alignment.CenterHorizontally){
-            AppGlyph(Glyph.CHECK,Modifier.size(Foundation.SuccessIconDp.dp))
+            AppGlyph(Glyph.CHECK,Modifier.size(Foundation.HeroIconDp.dp))
             Text(title,style=MaterialTheme.typography.headlineSmall,textAlign=TextAlign.Center)
             Text(message,style=MaterialTheme.typography.bodyLarge,textAlign=TextAlign.Center)
         }

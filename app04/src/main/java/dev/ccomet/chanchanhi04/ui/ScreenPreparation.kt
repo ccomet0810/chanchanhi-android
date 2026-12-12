@@ -9,7 +9,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
 import dev.ccomet.chanchanhi04.setup.*
 import dev.ccomet.chanchanhi04.ScreenSetupHelp
 import dev.ccomet.chanchanhi04.platform.AppRuntime
@@ -27,10 +29,10 @@ import dev.ccomet.chanchanhi04.platform.AppRuntime
     return allowed
 }
 
-@Composable internal fun rememberScreenSetupPresentation(granted:Boolean,connecting:Boolean=false):ScreenSetupPresentation {
+@Composable internal fun rememberScreenSetupPresentation(granted:Boolean,connecting:Boolean=false,settingsVisited:Boolean=false):ScreenSetupPresentation {
     val allowed=rememberPipAllowed()
     val flow by AppRuntime.setup.state.collectAsState()
-    val attempted=flow.phase!=SetupPhase.IDLE&&SetupRequirement.SCREEN in flow.requirements
+    val attempted=settingsVisited||flow.phase!=SetupPhase.IDLE&&SetupRequirement.SCREEN in flow.requirements
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var timedOut by remember(connecting){mutableStateOf(false)}
     LaunchedEffect(connecting,lifecycle){
@@ -42,34 +44,63 @@ import dev.ccomet.chanchanhi04.platform.AppRuntime
     return screenSetupPresentation(granted||connecting,granted,attempted,allowed,connectionPaused=flow.phase==SetupPhase.PAUSED,connectionTimedOut=timedOut)
 }
 
+@Composable internal fun ScreenAccessInstructions(){
+    Text("접근성에서 ‘설치된 앱’ 또는 ‘설치된 서비스’를 찾아주세요.",style=MaterialTheme.typography.bodyLarge)
+    Text("찬찬히 화면 안내를 켠 뒤 이 앱으로 돌아오세요.",style=MaterialTheme.typography.bodyLarge)
+}
+
+@Composable internal fun ScreenAccessHelpPage(onBack:()->Unit,onRetry:()->Unit,onPreview:()->Unit){
+    var page by rememberSaveable{mutableIntStateOf(0)}
+    val accessibilityName=stringResource(dev.ccomet.chanchanhi04.R.string.accessibility_name)
+    val previous:()->Unit={if(page>0)page-=1 else onBack()}
+    val compact=compactPageActions()
+    BackHandler(page>0,onBack=previous)
+    SettingsPage("화면 안내 도움말",if(compact)previous else onBack,actions={
+        JourneyActions(if(page<2)"다음 도움말" else "설정 다시 열기",{if(page<2)page++ else onRetry()},
+            onPrevious=previous.takeUnless{compact})
+    }){
+        key(page){PagedBody(Modifier.fillMaxSize()){
+            when(page){
+                0->{PageHeading("찬찬히가 목록에 없어요");ScreenAccessInstructions()}
+                1->{PageHeading("허용을 누를 수 없어요")
+                    Text("휴대폰에 ‘제한된 설정’이 뜨면 설치 방법을 확인해주세요. 테스트에 참여 중이면 그 문구를 진행자에게 보여주세요.",style=MaterialTheme.typography.bodyLarge)}
+                2->{PageHeading("켰는데 연결이 안 돼요")
+                    Text("접근성에서 ${accessibilityName}가 켜져 있는지 보고 돌아오세요. 돌아오면 연결을 다시 확인해요.",style=MaterialTheme.typography.bodyLarge)}
+            }
+            InformationTextLink("안내 예시 보기",onPreview)
+        }}
+    }
+}
+
 @Composable fun ScreenSetupStatus(state:ScreenSetupPresentation){
     if(state.message.isNotBlank())Text(state.message,Modifier.fillMaxWidth().padding(bottom=Foundation.GapDp.dp),
         style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Keep this same lesson visible while the real PiP is opened alongside it. */
-@Composable fun ScreenPreparationContent(granted:Boolean,connecting:Boolean=false,modifier:Modifier=Modifier,showHeading:Boolean=true){
+/** The lesson remains in the app while the user prepares to open Android Settings. */
+@Composable fun ScreenPreparationContent(granted:Boolean,connecting:Boolean=false,modifier:Modifier=Modifier,onboarding:Boolean=false){
     val context=LocalContext.current
     val direct=remember(context){SetupPermissions.opensServiceDetails(context)}
     val supported=remember(context){ScreenSetupHelp.supported(context)}
     val allowed=rememberPipAllowed()
     val needsPip=supported&&!allowed
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val connectionCycle by AppRuntime.screenConnectionCycle.collectAsState()
-    var previewCycle by rememberSaveable{mutableStateOf<String?>(null)}
-    LaunchedEffect(allowed,granted,connecting,lifecycle,connectionCycle){
-        // A completed-then-revoked permission starts a new preview cycle, including when
-        // both transitions happened while Main was stopped. Saved process state is safe too.
-        if(supported&&allowed&&!granted&&!connecting&&previewCycle!=connectionCycle&&lifecycle.isAtLeast(Lifecycle.State.RESUMED)){
-            previewCycle=connectionCycle
-            ScreenSetupHelp.showChecklist(context)
+    if(!onboarding){
+        val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+        val connectionCycle by AppRuntime.screenConnectionCycle.collectAsState()
+        var previewCycle by rememberSaveable{mutableStateOf<String?>(null)}
+        LaunchedEffect(allowed,granted,connecting,lifecycle,connectionCycle){
+            // Reopening after a completed-then-revoked permission starts a new preview.
+            if(supported&&allowed&&!granted&&!connecting&&previewCycle!=connectionCycle&&lifecycle.isAtLeast(Lifecycle.State.RESUMED)){
+                previewCycle=connectionCycle
+                ScreenSetupHelp.showChecklist(context)
+            }
         }
+        DisposableEffect(Unit){onDispose{ScreenSetupHelp.dismissPreview()}}
     }
-    DisposableEffect(Unit){onDispose{ScreenSetupHelp.dismissPreview()}}
     if(!granted){
-        val heading:@Composable ()->Unit={if(showHeading)PageHeading("앱 권한 설정하기","작은 창 사용법과 접근성 설정하는 법을 알려드릴게요.")}
+        val heading:@Composable ()->Unit={if(!onboarding)PageHeading("앱 권한 설정하기","휴대폰에서 누를 곳을 표시할 수 있게 화면 안내를 켜요.")}
         if(needsPip)ScreenSetupPreview(direct,modifier,heading=heading,pipPermission=true)
-        else PermissionLessonPreview(PermissionLesson.accessibility(),modifier,heading=heading)
+        else PermissionLessonPreview(PermissionLesson.accessibility(startWithSettings=true),modifier,heading=heading,captionBeforeScene=true,autoPlay=!onboarding)
         return
     }
     Column(modifier,verticalArrangement=Arrangement.spacedBy(Foundation.SectionGapDp.dp)){

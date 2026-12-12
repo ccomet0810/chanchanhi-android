@@ -1,11 +1,13 @@
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer as createHttpServer } from 'node:http';
 import { isIP } from 'node:net';
+import { publicChatResult } from './chat-contract.mjs';
+import { PAID_GUIDANCE_MODEL } from './model-contract.mjs';
 
 const REQUEST_LIMIT = 262_144;
 const RESPONSE_LIMIT = 262_144;
 const API_METHODS = new Map([['/api/status','GET'],['/api/guide','POST'],['/api/model-status','GET'],['/api/model-response','POST'],
-  ['/api/decisions-status','GET'],['/api/decisions-response','POST']]);
+  ['/api/decisions-status','GET'],['/api/decisions-response','POST'],['/api/chat','POST'],['/api/chat/status','GET']]);
 
 class ProxyError extends Error {
   constructor(code, message, status) { super(message); this.code = code; this.status = status; }
@@ -84,28 +86,46 @@ function phoneResponse(path, status, value, requestedModel) {
   if (status >= 400 && status <= 599 && typeof value.error === 'string' && /^[a-z][a-z0-9_]{0,79}$/.test(value.error) && isText(value.message, 500)) {
     return { error: value.error, message: value.message };
   }
+  if (status === 200 && path === '/api/chat') {
+    try { return publicChatResult(value); }
+    catch { throw failure('invalid_upstream', 'GPT 답변 형식을 확인하지 못했습니다.', 502); }
+  }
+  if (status === 200 && path === '/api/chat/status' && typeof value.ready === 'boolean' &&
+      isText(value.message, 500) && (value.model === null || isText(value.model, 200)) &&
+      Array.isArray(value.models) && value.models.length <= 100 && value.models.every(model => isText(model, 200))) {
+    return { ready: value.ready, message: value.message, model: value.model, models: value.models, billingMode: 'chatgpt_subscription' };
+  }
   if (status === 200 && ['/api/model-status','/api/decisions-status'].includes(path) && typeof value.ready === 'boolean' &&
       isText(value.message,500) && Array.isArray(value.models) && value.models.length <= 100 && value.models.every(m=>isText(m,200))) {
-    return {ready:value.ready,message:value.message,models:value.models,billingMode:path.includes('decisions')?'paid_api':'chatgpt_subscription'};
+    const paid = value.paidGuidance;
+    const paidGuidance = path==='/api/model-status' && typeof paid?.ready==='boolean' &&
+      isText(paid.message,500) && Array.isArray(paid.models) && paid.models.length===1 && paid.models[0]===PAID_GUIDANCE_MODEL
+      ? {ready:paid.ready,message:paid.message,models:[PAID_GUIDANCE_MODEL],billingMode:'paid_api'}
+      : undefined;
+    return {ready:value.ready,message:value.message,models:value.models,billingMode:path.includes('decisions')?'paid_api':'chatgpt_subscription',
+      ...(paidGuidance ? {paidGuidance} : {})};
   }
   if (status === 200 && ['/api/model-response','/api/decisions-response'].includes(path)) {
-    const subscription = path === '/api/model-response', model = subscription?requestedModel:'gpt-6-luna';
+    const responses = path === '/api/model-response';
+    const model = responses ? requestedModel : 'gpt-6-luna';
+    const paidGuidance = responses && model===PAID_GUIDANCE_MODEL;
+    const billingMode = !responses || paidGuidance ? 'paid_api' : 'chatgpt_subscription';
     const tokens = value.usage;
-    if (subscription && !['gpt-6.1-sol','gpt-6.1-terra'].includes(model) ||
+    if (responses && !['gpt-6.1-sol','gpt-6.1-terra',PAID_GUIDANCE_MODEL].includes(model) ||
+        paidGuidance && (value.billingMode!=='paid_api' || value.apl?.billingMode!=='paid_api') ||
         typeof value.model !== 'string' || !(value.model===model || value.model.startsWith(model+'-')) ||
         !tokens || !['input_tokens','output_tokens'].every(k=>Number.isSafeInteger(tokens[k])&&tokens[k]>=0&&tokens[k]<=1_000_000) ||
         !Number.isSafeInteger(value.apl?.upstreamMs) || value.apl.upstreamMs<0 || value.apl.upstreamMs>60_000 ||
         !Number.isFinite(value.apl?.costUsd) || value.apl.costUsd<0 || value.apl.costUsd>.50)
       throw failure('invalid_upstream','서버 응답 형식을 확인하지 못했습니다.',502);
     const base={model:value.model,usage:{input_tokens:tokens.input_tokens,output_tokens:tokens.output_tokens},
-      billingMode:subscription?'chatgpt_subscription':'paid_api',apl:{upstreamMs:value.apl.upstreamMs,costUsd:value.apl.costUsd,
-        billingMode:subscription?'chatgpt_subscription':'paid_api',transport:'raspberry_pi'}};
-    if (subscription && value.status==='completed' && Array.isArray(value.output)) {
+      billingMode,apl:{upstreamMs:value.apl.upstreamMs,costUsd:value.apl.costUsd,billingMode,transport:'raspberry_pi'}};
+    if (responses && value.status==='completed' && Array.isArray(value.output)) {
       const text=value.output.filter(r=>r.type==='message').flatMap(r=>r.content??[]).filter(p=>p.type==='output_text');
       if (text.length===1 && isText(text[0].text,16_384)) return {...base,status:'completed',
         output:[{type:'message',content:[{type:'output_text',text:text[0].text}]}]};
     }
-    if (!subscription && Array.isArray(value.answers) && value.answers.length>0 && value.answers.length<=200 && value.answers.every(a=>
+    if (!responses && Array.isArray(value.answers) && value.answers.length>0 && value.answers.length<=200 && value.answers.every(a=>
       isText(a.name,200)&&a.type==='choice'&&isText(a.choice,200))) return {...base,answers:value.answers.map(a=>({
         name:a.name,type:'choice',choice:a.choice,...(typeof a.confidence==='number'?{confidence:a.confidence}:{}),
         ...(Array.isArray(a.probabilities)?{probabilities:a.probabilities.filter(p=>typeof p.value==='string'&&Number.isFinite(p.probability)&&p.probability>=0&&p.probability<=1)
@@ -185,7 +205,7 @@ export function createPersonalApiServer({ tls, publicOrigin, bindHost, port, loc
         if (Number(contentLength ?? 0) > 0 || request.headers['transfer-encoding'] !== undefined) throw failure('invalid_body', '상태 조회에는 요청 본문을 사용할 수 없습니다.', 400);
       } else {
         if (!isJson(request.headers['content-type'])) throw failure('invalid_content_type', 'JSON 요청만 처리할 수 있습니다.', 415);
-        const limit = ['/api/model-response','/api/decisions-response'].includes(request.url) ? REQUEST_LIMIT : 65_536;
+        const limit = ['/api/chat','/api/model-response','/api/decisions-response'].includes(request.url) ? REQUEST_LIMIT : 65_536;
         if (Number(contentLength ?? 0) > limit) throw failure('body_too_large', '요청이 허용 크기를 초과했습니다.', 413);
         body = await readRequest(request, controller.signal, limit);
         if (contentLength !== undefined && Number(contentLength) !== body.length) throw failure('invalid_body', '요청 본문 형식이 올바르지 않습니다.', 400);

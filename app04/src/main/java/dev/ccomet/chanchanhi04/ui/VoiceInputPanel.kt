@@ -76,9 +76,9 @@ data class VoicePanelPresentation(val title:String,val active:Boolean,val second
             VoiceKeyboardFold(collapse,Alignment.Bottom){
                 Column{
                     Row(verticalAlignment=Alignment.CenterVertically){
-                        AppGlyph(Glyph.MIC);Spacer(Modifier.width(Foundation.GapDp.dp))
+                        AppGlyph(Glyph.MIC);Spacer(Modifier.width(Foundation.IconGapDp.dp))
                         Text(if(answering)"답변하기"else"찬찬히",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                        TextButton(onClose,modifier=Modifier.heightIn(min=Foundation.TouchDp.dp)){AppGlyph(Glyph.CLOSE);Spacer(Modifier.width(6.dp));Text("닫기")}
+                        TextButton(onClose,modifier=Modifier.heightIn(min=Foundation.TouchDp.dp)){AppGlyph(Glyph.CLOSE);Spacer(Modifier.width(Foundation.IconGapDp.dp));Text("닫기")}
                     }
                     Spacer(Modifier.height(Foundation.GapDp.dp))
                 }

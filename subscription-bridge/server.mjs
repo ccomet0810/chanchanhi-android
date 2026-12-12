@@ -6,9 +6,10 @@ import { realpathSync } from 'node:fs';
 import { SecureStore, loadPairingToken } from './storage.mjs';
 import { VmSecureStore, loadVmPairingToken } from './vm-storage.mjs';
 import { renderPage } from './page.mjs';
-import { validateModelRequest, modelResult } from './model-contract.mjs';
+import { validateModelRequest, modelResult, PAID_GUIDANCE_MODEL } from './model-contract.mjs';
 import { createDecisionApi } from './decisions-api.mjs';
 import { assertNoRawPii } from './privacy-guard.mjs';
+import { chatRequest, chatResult } from './chat-contract.mjs';
 import { BridgeError, OpenAiProtocol, makeAuthorization, validateCallback, tokenFields,
   randomSecret, equalSecret, RESOURCE, validateGuideInput, validateGuideResult,
   sensitiveGoal, readResponseStream, GUIDE_INSTRUCTIONS } from './protocol.mjs';
@@ -18,16 +19,13 @@ const PUBLIC_APP = 'APL ChatGPT Bridge';
 const PORT = 18765;
 const terminalRefreshErrors = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused']);
 
-// 요청 경로는 allowPendingRefresh로 들어와 accessToken()이 남은 갱신을 먼저 마무리하게 한다.
-// 그렇지 않으면 일시적인 서명 확인 실패 뒤 pendingRefresh가 남아 모든 안내가 영구히 차단된다.
-export function accountReady(account, { allowPendingRefresh = false } = {}) {
+export function accountReady(account) {
   return Boolean(account?.connected && account.credentials && account.scopes?.includes('chatgpt.tokens.use.direct') &&
-    account.scopes.includes('resource.invoke') && account.costConfirmed && account.model && account.models?.some(model => model.slug === account.model) &&
-    (allowPendingRefresh || !account.pendingRefresh));
+    account.scopes.includes('resource.invoke') && account.costConfirmed && account.model && account.models?.some(model => model.slug === account.model) && !account.pendingRefresh);
 }
 
 // 테스트는 모의 저장소를 주입한다. Windows는 DPAPI, Linux 개인 서버는 보호된 암호화 저장소를 쓴다.
-export function createBridge({ store, initialState, pairingToken, fetcher = fetch, port = PORT, now = () => Date.now(), appName = APP_NAME }) {
+export function createBridge({ store, initialState, pairingToken, chatToken, fetcher = fetch, port = PORT, now = () => Date.now(), appName = APP_NAME }) {
   const protocol = new OpenAiProtocol(fetcher);
   const state = structuredClone(initialState);
   const csrfToken = randomSecret();
@@ -64,7 +62,6 @@ export function createBridge({ store, initialState, pairingToken, fetcher = fetc
       !selected?.connected ? 'ChatGPT 계정을 연결해주세요. AI 요청은 보내지 않습니다.' :
       !selected.scopes.includes('chatgpt.tokens.use.direct') ? '구독 사용 권한이 없습니다. 연결을 다시 확인해주세요.' :
       !selected.model ? '사용 가능한 모델을 확인해주세요. AI 요청은 차단되어 있습니다.' :
-      selected.pendingRefresh && selected.costConfirmed ? '인증 갱신을 마무리하지 못했습니다. 다음 안내 요청이나 모델 목록 새로 확인 때 다시 시도합니다.' :
       '크레딧 사용 중지 설정을 확인해야 AI 안내를 활성화할 수 있습니다.');
     return { ready, message, connected: Boolean(selected?.connected),
       account: selected ? { email: selected.email, name: selected.name, label: selected.label } : null,
@@ -183,7 +180,7 @@ export function createBridge({ store, initialState, pairingToken, fetcher = fetc
   async function guide(value, controller) {
     const input = validateGuideInput(value);
     const selected = account();
-    if (!accountReady(selected, { allowPendingRefresh: true })) throw new BridgeError('not_ready', '관리 화면에서 ChatGPT 연결과 크레딧 설정을 먼저 확인해주세요. AI 요청은 보내지 않았습니다.', 409);
+    if (!accountReady(selected)) throw new BridgeError('not_ready', '관리 화면에서 ChatGPT 연결과 크레딧 설정을 먼저 확인해주세요. AI 요청은 보내지 않았습니다.', 409);
     if (activeGuide) throw new BridgeError('guide_busy', '이전 안내가 끝날 때까지 기다려주세요.', 429);
     if (now() - lastGuideStart < 3000) throw new BridgeError('guide_rate_limit', '3초 뒤 다시 요청해주세요. AI 요청은 보내지 않았습니다.', 429);
     if (sensitiveGoal(input.goal)) return { action: 'manual', targetNodeId: null,
@@ -208,33 +205,14 @@ export function createBridge({ store, initialState, pairingToken, fetcher = fetc
     } finally { if (activeGuide === controller) activeGuide = null; }
   }
 
-  // 폰은 화면이 바뀌면 이전 요청을 취소하고 약 240ms 뒤 새 요청을 보낸다. 취소된 요청이 정리되거나
-  // 최소 간격(350ms)이 지날 때까지 최대 1초만 기다리고, 그래도 비지 않으면 기존처럼 429로 거절한다.
-  async function awaitModelSlot(signal, maxWaitMs = 1000) {
-    const until = performance.now() + maxWaitMs;
-    for (;;) {
-      signal.throwIfAborted();
-      const gap = 350 - (now() - lastGuideStart);
-      if (!activeGuide && gap <= 0) return;
-      if (performance.now() >= until) {
-        if (activeGuide) throw new BridgeError('guide_busy', '이전 구독 요청이 끝나면 다시 시작해주세요.', 429);
-        throw new BridgeError('guide_rate_limit', '잠시 뒤 직접 다시 요청해주세요.', 429);
-      }
-      await new Promise((resolve, reject) => {
-        const abort = () => { clearTimeout(timer); reject(signal.reason ?? new DOMException('Cancelled', 'AbortError')); };
-        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, Math.min(50, Math.max(gap, 10)));
-        signal.addEventListener('abort', abort, { once: true });
-      });
-    }
-  }
-
   async function modelResponse(value, controller) {
     const input = validateModelRequest(value);
     assertNoRawPii(input);
-    await awaitModelSlot(controller.signal);
     const selected = account();
-    if (!accountReady(selected, { allowPendingRefresh: true })) throw new BridgeError('not_ready', 'PC 연결 화면에서 ChatGPT 계정과 크레딧 설정을 확인해주세요.', 409);
+    if (!accountReady(selected)) throw new BridgeError('not_ready', 'PC 연결 화면에서 ChatGPT 계정과 크레딧 설정을 확인해주세요.', 409);
     if (!selected.models.some(model => model.slug === input.model)) throw new BridgeError('model_unavailable', '구독 계정에서 선택한 모델을 사용할 수 없습니다.', 403);
+    if (activeGuide) throw new BridgeError('guide_busy', '이전 구독 요청이 끝나면 다시 시작해주세요.', 429);
+    if (now() - lastGuideStart < 350) throw new BridgeError('guide_rate_limit', '잠시 뒤 직접 다시 요청해주세요.', 429);
     activeGuide = controller; lastGuideStart = now();
     const operationEpoch = epoch;
     try {
@@ -265,8 +243,31 @@ export function createBridge({ store, initialState, pairingToken, fetcher = fetc
     } finally { if (activeGuide === controller) activeGuide = null; }
   }
 
+  async function chatResponse(value, controller) {
+    const selected = account();
+    if (!accountReady(selected)) throw new BridgeError('not_ready', '서버의 ChatGPT 구독 연결과 사용 설정을 확인해주세요.', 409);
+    const input = chatRequest(value, selected.models, selected.model);
+    if (activeGuide) throw new BridgeError('chat_busy', '이전 구독 요청이 끝난 뒤 다시 요청해주세요.', 429);
+    if (now() - lastGuideStart < 350) throw new BridgeError('chat_rate_limit', '잠시 뒤 다시 요청해주세요.', 429);
+    activeGuide = controller; lastGuideStart = now();
+    const operationEpoch = epoch;
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+      const token = await abortable(accessToken(selected.clientId, true), signal);
+      signal.throwIfAborted();
+      if (operationEpoch !== epoch || !accountReady(account())) throw new BridgeError('connection_changed', '구독 연결이 변경됐습니다.', 409);
+      const response = await fetcher(`${RESOURCE}/responses`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: `Bearer ${token}` },
+        signal, redirect: 'error', body: JSON.stringify(input),
+      });
+      const completed = await readResponseStream(response, signal, true);
+      if (operationEpoch !== epoch) throw new BridgeError('connection_changed', '구독 연결이 변경됐습니다.', 409);
+      return chatResult(completed, input.model);
+    } finally { if (activeGuide === controller) activeGuide = null; }
+  }
+
   async function jsonBody(request) {
-    const limit = ['/api/model-response', '/api/decisions-response'].includes(new URL(request.url, 'http://localhost').pathname) ? 262_144 : 65_536;
+    const limit = ['/api/chat', '/api/model-response', '/api/decisions-response'].includes(new URL(request.url, 'http://localhost').pathname) ? 262_144 : 65_536;
     if (!request.headers['content-type']?.toLowerCase().startsWith('application/json')) throw new BridgeError('invalid_content_type', 'JSON 요청만 처리할 수 있습니다.', 415);
     if (Number(request.headers['content-length']) > limit) throw new BridgeError('body_too_large', '요청이 허용 크기를 초과했습니다.', 413);
     const parts = []; let length = 0;
@@ -297,15 +298,32 @@ export function createBridge({ store, initialState, pairingToken, fetcher = fetc
       if (request.headers.host !== new URL(origin()).host) throw new BridgeError('invalid_host', '허용된 로컬 관리 주소로 접속해주세요.', 403);
       const url = new URL(request.url, origin());
       if (request.method === 'GET' && url.pathname === '/health') return sendJson(response, 200, { app: PUBLIC_APP });
+      if (['/api/chat', '/api/chat/status'].includes(url.pathname)) {
+        if (!chatToken || !equalSecret(request.headers.authorization, `Bearer ${chatToken}`)) throw new BridgeError('invalid_chat_key', '개인용 서버 호출 키를 확인해주세요.', 401);
+        if (request.headers.origin && request.headers.origin !== origin()) throw new BridgeError('invalid_origin', '허용되지 않은 요청입니다.', 403);
+        if (request.method === 'GET' && url.pathname === '/api/chat/status') {
+          const status = uiState();
+          return sendJson(response, 200, { ready: status.ready, message: status.message, model: status.model,
+            models: status.models.map(model => model.slug), billingMode: 'chatgpt_subscription' });
+        }
+        if (request.method === 'POST' && url.pathname === '/api/chat') return sendJson(response, 200, await chatResponse(await jsonBody(request), controller));
+        throw new BridgeError('method_not_allowed', '지원하지 않는 요청 방식입니다.', 405);
+      }
       if (url.pathname.startsWith('/api/')) {
         if (!equalSecret(request.headers.authorization, `Bearer ${pairingToken}`)) throw new BridgeError('invalid_pairing', '이 폰의 서버 연결을 확인할 수 없습니다.', 401);
         if (request.headers.origin && request.headers.origin !== origin()) throw new BridgeError('invalid_origin', '허용되지 않은 요청입니다.', 403);
         if (request.method === 'GET' && url.pathname === '/api/model-status') {
           const status = uiState();
           return sendJson(response, 200, { ready: status.ready, message: status.message, billingMode: 'chatgpt_subscription',
-            models: status.models.map(model => model.slug) });
+            models: status.models.map(model => model.slug), paidGuidance: decisions.guidanceStatus() });
         }
-        if (request.method === 'POST' && url.pathname === '/api/model-response') return sendJson(response, 200, await modelResponse(await jsonBody(request), controller));
+        if (request.method === 'POST' && url.pathname === '/api/model-response') {
+          const input=await jsonBody(request);
+          const result=input?.model===PAID_GUIDANCE_MODEL
+            ? await decisions.executeGuidance(input,controller)
+            : await modelResponse(input,controller);
+          return sendJson(response,200,result);
+        }
         if (request.method === 'GET' && url.pathname === '/api/decisions-status') return sendJson(response, 200, decisions.status());
         if (request.method === 'POST' && url.pathname === '/api/decisions-response') return sendJson(response, 200, await decisions.execute(await jsonBody(request), controller));
         if (request.method === 'GET' && url.pathname === '/api/status') {

@@ -11,9 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.*
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -30,12 +29,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ccomet.chanchanhi04.setup.*
 
 /** Silent explanations only; this player never opens settings or grants a permission. */
-@Composable fun PermissionLessonPreview(lesson:PermissionLesson,modifier:Modifier=Modifier,heading:@Composable ()->Unit={}){
+@Composable fun PermissionLessonPreview(lesson:PermissionLesson,modifier:Modifier=Modifier,heading:@Composable ()->Unit={},captionBeforeScene:Boolean=false,autoPlay:Boolean=true){
     val context=LocalContext.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val reduced=!ValueAnimator.areAnimatorsEnabled()||context.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
     var elapsed by rememberSaveable(lesson){mutableLongStateOf(lesson.startAt(lesson.initialIndex))}
-    var playing by rememberSaveable(lesson){mutableStateOf(!reduced)}
+    var playing by rememberSaveable(lesson){mutableStateOf(autoPlay&&!reduced)}
     LaunchedEffect(reduced){if(reduced)playing=false}
     LaunchedEffect(playing,lifecycle,lesson){
         if(!playing||!lifecycle.isAtLeast(Lifecycle.State.RESUMED))return@LaunchedEffect
@@ -54,7 +53,7 @@ import dev.ccomet.chanchanhi04.setup.*
         SimulationTransport(playing,elapsed>=lesson.totalMs,index>0,index<lesson.steps.lastIndex,
             onPrevious={elapsed=lesson.startAt(index-1)},onNext={elapsed=lesson.startAt(index+1)},
             onToggle={if(elapsed>=lesson.totalMs){elapsed=lesson.startAt(lesson.initialIndex);playing=true}else playing=!playing})
-    })
+    },captionBeforeScene=captionBeforeScene)
 }
 
 @Composable private fun AssistantSetupPhoneScene(step:PermissionLessonStep,progress:Float,modifier:Modifier,motion:Boolean){
@@ -94,7 +93,7 @@ import dev.ccomet.chanchanhi04.setup.*
                 PermissionLessonStep.ASSISTANT_SEARCH,PermissionLessonStep.ASSISTANT_RESULT->{
                     Surface(Modifier.fillMaxWidth().padding(horizontal=12.dp),shape=RoundedCornerShape(24.dp),color=Color.White){
                         Row((if(step==PermissionLessonStep.ASSISTANT_SEARCH)focus else Modifier).padding(18.dp),verticalAlignment=Alignment.CenterVertically){
-                            AppGlyph(Glyph.SEARCH,color=SamsungPreviewStyle.Ink);Spacer(Modifier.width(14.dp))
+                            AppGlyph(Glyph.SEARCH,color=SamsungPreviewStyle.Ink);Spacer(Modifier.width(Foundation.IconGapDp.dp))
                             Text("어시스턴트",fontSize=24.sp,color=SamsungPreviewStyle.Ink)
                         }
                     }
@@ -126,7 +125,7 @@ import dev.ccomet.chanchanhi04.setup.*
         }
         target?.takeIf{it.width>0&&it.height>0}?.let{rect->
             Canvas(Modifier.matchParentSize()){
-                drawRoundRect(Color(Foundation.Green),Offset(rect.left,rect.top),Size(rect.width,rect.height),CornerRadius(10.dp.toPx()),style=Stroke(2.dp.toPx()))
+                drawGuideFocus(rect)
             }
             if(motion&&progress in .12f.. .8f)SetupTapHand(rect,size,((progress-.12f)/.68f).coerceIn(0f,1f),oneShot=true)
         }

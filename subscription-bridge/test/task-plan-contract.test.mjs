@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync} from 'node:fs';
+import {request as httpRequest} from 'node:http';
 import {validateModelRequest,modelResult} from '../model-contract.mjs';
 import {taskPlanSchema} from '../task-plan-contract.mjs';
+import {createBridge} from '../server.mjs';
+import {createPersonalApiServer} from '../personal-api-server.mjs';
 
 const request=()=>({model:'gpt-6.1-terra',store:false,stream:true,service_tier:'default',reasoning:{effort:'low'},
   instructions:'현재 목표와 관련된 전체 작업 계획을 구성한다.',input:[{role:'user',content:JSON.stringify({request:'원하는 값을 입력하고 저장해줘',answers:{},requirements:[],goalRevision:1,answerAuthorities:{},nodes:[{id:1,label:'값 입력'},{id:2,label:'저장'}],operationHistory:[{operationId:1,receiptId:7,attempt:1,state:'PENDING'}]})}],
@@ -23,6 +26,45 @@ test('the exact full-plan schema is accepted',()=>{
 test('full plan preserves multiple tasks, dependency and set relation',()=>{
   const p=plan();p.relations.push({kind:'SET',members:['input','save']});
   assert.deepEqual(JSON.parse(modelResult(response(p),request()).output[0].content[0].text),p);
+});
+
+test('V3 exposes fixed reasons for JSON, schema, graph and unobserved-node rejections',()=>{
+  const malformed = response(plan());
+  malformed.output[0].content[0].text = 'fixture-private-body';
+  const badShape = plan(); delete badShape.question;
+  const badGraph = plan(); badGraph.relations[0].members = ['missing-task'];
+  const badNode = plan(); badNode.targetNodeId = 999;
+  for (const [result, code] of [[malformed,'task_plan_json'],[response(badShape),'task_plan_schema'],
+    [response(badGraph),'task_plan_graph'],[response(badNode),'task_plan_node_reference']]) {
+    assert.throws(()=>modelResult(result,request()), error=>error.status===422 && error.code===code &&
+      !error.message.includes('fixture-private-body'));
+  }
+  const wrongModel = response(plan()); wrongModel.model = 'gpt-6.1-sol';
+  assert.throws(()=>modelResult(wrongModel,request()), {status:502,code:'invalid_model_result'});
+});
+
+test('the phone gateway preserves a rejected V3 plan reason without model output', async t => {
+  const token = 't'.repeat(43);
+  const badNode = plan(); badNode.targetNodeId = 999; badNode.message = 'fixture-private-body';
+  const state = {version:1,hostId:'urn:uuid:00000000-0000-0000-0000-000000000001',activeClientId:'fixture',accounts:[{
+    clientId:'fixture',connected:true,costConfirmed:true,model:'gpt-6.1-terra',models:[{slug:'gpt-6.1-terra'}],
+    scopes:['resource.invoke','chatgpt.tokens.use.direct'],credentials:{accessToken:'fixture-only',expiresAt:1000000}}]};
+  const bridge = createBridge({store:{write:async()=>{}},initialState:state,pairingToken:token,port:0,now:()=>1000,
+    fetcher:async()=>new Response(`data: ${JSON.stringify({type:'response.completed',response:response(badNode)})}\n\n`)});
+  await bridge.listen(); t.after(()=>bridge.close());
+  const gateway = createPersonalApiServer({publicOrigin:'https://phone.fixture.invalid',bindHost:'127.0.0.1',port:0,
+    localPort:bridge.server.address().port});
+  await gateway.listen(); t.after(()=>gateway.close());
+  const reply = await new Promise((resolve,reject)=>{
+    const req = httpRequest({hostname:'127.0.0.1',port:gateway.server.address().port,path:'/api/model-response',method:'POST',
+      headers:{Host:'phone.fixture.invalid',Authorization:`Bearer ${token}`,'Content-Type':'application/json'}},res=>{
+      let body=''; res.setEncoding('utf8'); res.on('data',chunk=>body+=chunk);
+      res.on('end',()=>resolve({status:res.statusCode,body}));
+    });
+    req.on('error',reject); req.end(JSON.stringify(request()));
+  });
+  assert.equal(reply.status,422);
+  assert.deepEqual(JSON.parse(reply.body),{error:'task_plan_node_reference',message:'AI 안내 계획을 검증하지 못했습니다.'});
 });
 
 test('relations reference task keys, never condition keys from a real public Terra plan',()=>{

@@ -23,6 +23,23 @@ test('Windows DPAPI 왕복·개인 ACL·원문 페어링 형식을 합성 자료
     assert.equal(JSON.parse(envelope).provider, 'windows-dpapi-current-user');
     const recovered = await store.initialize();
     assert.equal(recovered.accounts[0].credentials.accessToken, 'SYNTHETIC-ONLY-NOT-A-REAL-TOKEN');
+    // Reservations and settlements share one file, including when callers queue writes together.
+    const reserved = { day: '2026-11-20', spentUsd: .03, requests: 2 };
+    const settled = { ...reserved, spentUsd: .01 };
+    await Promise.all([
+      store.write({ ...recovered, decisionsUsage: reserved }),
+      store.write({ ...recovered, decisionsUsage: settled }),
+    ]);
+    assert.deepEqual(await new SecureStore(directory).initialize(), { ...recovered, decisionsUsage: settled });
+
+    // An oversized reply terminates the helper without replacing the last valid file.
+    await assert.rejects(store.write({ ...recovered, oversizedSyntheticValue: 'x'.repeat(1_650_000) }));
+    assert.deepEqual(await new SecureStore(directory).initialize(), { ...recovered, decisionsUsage: settled });
+    await store.write({ ...recovered, fixtureText: '한글\n둘째 줄', decisionsUsage: reserved });
+    assert.deepEqual(await new SecureStore(directory).initialize(), {
+      ...recovered, fixtureText: '한글\n둘째 줄', decisionsUsage: reserved,
+    });
+
     const token = await loadPairingToken(directory);
     assert.equal(token.length, 43);
     assert.equal(await loadPairingToken(directory), token);

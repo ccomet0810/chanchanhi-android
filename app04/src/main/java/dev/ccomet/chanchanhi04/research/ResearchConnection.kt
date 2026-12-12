@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import androidx.work.*
 import dev.ccomet.chanchanhi04.BuildConfig
+import dev.ccomet.chanchanhi04.study.StudyRepository
+import dev.ccomet.chanchanhi04.study.StudyRules
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -143,13 +145,17 @@ class ResearchConnection(context:Context) {
             for(id in ids){
                 if(!id.matches(Regex("[A-Za-z0-9-]{8,80}")))continue
                 val file=File(app.filesDir,"v04-sessions/$id.jsonl");if(!file.exists())continue
-                val sessionMetadata=file.bufferedReader().use{it.readLine()}?.let{runCatching{JSONObject(it).optJSONObject("data")?.optJSONObject("device")}.getOrNull()} ?: metadata()
+                val start=file.bufferedReader().use{it.readLine()}?.let{runCatching{JSONObject(it).optJSONObject("data")}.getOrNull()}
+                val sessionMetadata=start?.optJSONObject("device")?:metadata()
+                val followUp=start?.optJSONObject("study")?.optString("missionId")==StudyRules.FOLLOW_UP_MISSION_ID
                 while(enabled){
                     val ack=prefs.getLong("ack-$id",0)
                     val events=readBatch(file,ack)
                     if(events.isEmpty())break
                     // Consent can change while a file is being read. Recheck before starting network I/O.
                     if(!enabled)return true
+                    if(id !in prefs.getStringSet("eligible",emptySet()).orEmpty())break
+                    if(followUp&&StudyRepository.binding(app,id)?.optBoolean("records")!=true)break
                     val result=request(origin,"ingest",JSONObject().put("sessionId",id).put("metadata",metadata()).put("sessionMetadata",sessionMetadata).put("events",JSONArray(events)),prefs.getString("token",null))
                     val accepted=result.getJSONArray("accepted");val expected=events.map{it.getLong("seq")}.toSet()
                     check((0 until accepted.length()).map{accepted.getLong(it)}.toSet()==expected){"수신 확인이 맞지 않아요."}

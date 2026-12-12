@@ -2,6 +2,7 @@ package dev.ccomet.chanchanhi04.agent
 
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -14,6 +15,10 @@ import kotlinx.coroutines.withTimeout
 /** Application-owned tool loop. All entry points are serialized on the UI dispatcher. */
 class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel,
                 private val device: DevicePort, private val recorder: SessionRecorder) {
+    private companion object {
+        const val StepPraiseMs=850L
+        const val WaitingGraceMs=150L
+    }
     private val mutable = MutableStateFlow(AgentState())
     val state = mutable.asStateFlow()
     private var generation = 0L
@@ -34,6 +39,10 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
     private var lastModelError: String? = null
     private val recentGuides=mutableListOf<Pair<ToolCall,Observation>>()
     private var observedAction:String?=null
+    private var editedInput=false
+    private var feedbackJob:Job?=null
+    private var praiseHold:CompletableDeferred<Unit>?=null
+    private var nextPromptReady=false
 
     fun start(goal: String, waitForUser:String?=null) {
         require(goal.isNotBlank() && goal.length <= 2000)
@@ -46,7 +55,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         modelRejections = 0; lastModelError = null
         val id = UUID.randomUUID().toString()
         recorder.begin(id, goal.trim())
-        publish(AgentState(sessionId = id, phase = if(waitForUser==null)Phase.THINKING else Phase.PAUSED, goal = goal.trim(), message = waitForUser?:"화면을 살펴보고 있어요."))
+        publish(AgentState(sessionId = id, phase = if(waitForUser==null)Phase.THINKING else Phase.PAUSED, goal = goal.trim(), message = waitForUser?:GuidanceThinking))
         if(waitForUser==null)launchLoop()else recorder.event("waiting_capability_setup",waitForUser)
     }
 
@@ -70,17 +79,25 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         recentGuides.clear()
         modelRejections = 0
         recorder.event("resumed", null)
-        publish(state.value.copy(phase = Phase.THINKING, message = "현재 화면에서 다시 확인할게요.", pending = null, target = null))
+        publish(state.value.copy(phase = Phase.THINKING, message = GuidanceThinking, pending = null, target = null))
         launchLoop()
     }
-    fun repeat() { device.speak(state.value.message) }
+    fun repeat() {
+        val current=state.value
+        val message=when(current.phase){
+            Phase.COMPLETE->GuidancePraise
+            Phase.THINKING->current.thinkingMessage()
+            else->current.message
+        }
+        device.speak(message)
+    }
     /** Only app-owned verified OS capability/assistant callbacks call this, never model JSON. */
     internal fun completeVerified(expectedSessionId:String,message:String):Boolean{
         if(state.value.sessionId!=expectedSessionId||state.value.phase in setOf(Phase.IDLE,Phase.STOPPED,Phase.COMPLETE))return false
         cancelWork();interruptPending("verified_capability","운영체제의 실제 설정과 호출을 확인했습니다.")
         image=null;targetElement=null
         publish(state.value.copy(phase=Phase.COMPLETE,message=message,pending=null,target=null,plan=state.value.plan.map{it.copy(status="completed")}))
-        device.speak(message);recorder.event("capability_completed",message);return true
+        repeat();recorder.event("capability_completed",message);return true
     }
 
     /** An actual OS capability transition invalidates pending advice, including an in-flight model.
@@ -89,7 +106,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         if(state.value.sessionId!=expectedSessionId||state.value.phase !in setOf(Phase.THINKING,Phase.GUIDING,Phase.QUESTION,Phase.OPEN_APP))return false
         cancelWork();interruptPending("os_state_changed","운영체제의 실제 권한 또는 도우미 상태가 바뀌었습니다. 새 관측과 현재 OS 상태로 다시 판단하세요.")
         image=null;targetElement=null;device.stopSpeech();automaticTools=0
-        publish(state.value.copy(phase=Phase.THINKING,message="실제 설정 상태를 다시 확인하고 있어요.",pending=null,target=null))
+        publish(state.value.copy(phase=Phase.THINKING,message=GuidanceThinking,pending=null,target=null,stepFeedback=null))
         launchLoop();return true
     }
 
@@ -110,10 +127,14 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         val call = state.value.pending ?: return
         val target = targetElement ?: return
         val screen = state.value.screen ?: return
-        if (state.value.phase != Phase.GUIDING || event.serial <= waitingAfterSerial || call.action == Action.INPUT ||
+        if (state.value.phase != Phase.GUIDING || event.serial <= waitingAfterSerial ||
             event.packageName != screen.packageName || event.windowId != screen.windowId) return
         val matches = if(event.path != null) event.path == target.path || event.path.startsWith(target.path + "/") else
             event.resource != null && event.resource == target.resource && screen.elements.count { it.resource == event.resource } == 1
+        if(call.action==Action.INPUT){
+            if(matches&&event.kind=="text")editedInput=true
+            return
+        }
         val expectedKind = when (call.action) {
             Action.TAP -> "click"
             Action.LONG_PRESS -> "long_click"
@@ -163,8 +184,41 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         device.speak(instruction);recorder.event("observation_wait",mapOf("reason" to unavailable.reason,"coordinatesShown" to false))
         return true
     }
-    private fun cancelWork() { generation++; job?.cancel(); job = null }
-    private fun publish(value: AgentState) { mutable.value = value; device.render(value) }
+    private fun cancelWork() { generation++; job?.cancel(); job = null; clearFeedback() }
+    private fun publish(value: AgentState) {
+        val visible=if(value.phase==Phase.THINKING)value else {
+            clearFeedback()
+            if(value.stepFeedback!=null)value.copy(stepFeedback=null)else value
+        }
+        mutable.value=visible
+        device.render(visible)
+    }
+    private fun clearFeedback(){
+        feedbackJob?.cancel()
+        feedbackJob=null
+        praiseHold?.cancel()
+        praiseHold=null
+        nextPromptReady=false
+    }
+    private fun praiseStep(){
+        val hold=CompletableDeferred<Unit>()
+        praiseHold=hold
+        publish(state.value.copy(stepFeedback=StepFeedback.PRAISE))
+        feedbackJob=scope.launch {
+            delay(StepPraiseMs)
+            hold.complete(Unit)
+            delay(WaitingGraceMs)
+            if(!nextPromptReady)showWaitAfterPraise()
+        }
+    }
+    private fun showWaitAfterPraise(){
+        if(state.value.phase==Phase.THINKING&&state.value.stepFeedback==StepFeedback.PRAISE)
+            publish(state.value.copy(stepFeedback=StepFeedback.WAITING))
+    }
+    private suspend fun awaitPraise(){
+        nextPromptReady=true
+        praiseHold?.await()
+    }
     private fun interruptPending(status: String, detail: String) {
         (state.value.pending ?: settling)?.let { append(it, ToolResult(it.callId, status, detail)) }
         settling = null
@@ -199,7 +253,8 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                         totalExchanges-exchanges.size, image?.takeIf { it.observation.id == screen.id ||
                             it.observation.packageName == screen.packageName && it.observation.windowId == screen.windowId && it.observation.epoch == screen.epoch &&
                             it.observation.width == screen.width && it.observation.height == screen.height &&
-                            it.observation.visualGeneration == screen.visualGeneration },lastModelError,userAnswers.toList())
+                            it.observation.visualGeneration == screen.visualGeneration },lastModelError,userAnswers.toList(),
+                        sessionId = state.value.sessionId)
                     val call = try { withTimeout(45000) { model.next(request) } }
                     catch (rejected: ModelOutputFailure) {
                         if(token != generation) return@launch
@@ -239,6 +294,8 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
             append(call, ToolResult(call.callId, status, detail, screen, apps))
         }
         suspend fun reject(detail: String) {
+            nextPromptReady=false
+            if(feedbackJob?.isCompleted==true)showWaitAfterPraise()
             result("tool_error", detail)
             if (++failures >= 3) throw IllegalStateException("안내 대상을 확인하지 못했어요. 현재 화면에서 다시 시도해주세요.")
         }
@@ -289,6 +346,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
             }
             Tool.ASK_USER -> {
                 if (call.question.isNullOrBlank()) { reject("질문 내용을 작성하세요."); return null }
+                awaitPraise()
                 applyPlan()
                 waitFor(call, Phase.QUESTION, call.question, null)
             }
@@ -296,6 +354,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                 if (call.snapshotId != original.id || call.instruction.isNullOrBlank() || call.action == null || call.expectedChange.isNullOrBlank()) {
                     reject("현재 snapshotId, 행동, 안내 문구, 확인할 변화가 필요합니다."); return null
                 }
+                awaitPraise()
                 val latest = device.observe()
                 val global = call.action in setOf(Action.BACK, Action.HOME, Action.NOTIFICATIONS, Action.QUICK_SETTINGS)
                 val target = call.nodeId?.let { Grounding.resolve(original, latest, it) }
@@ -321,6 +380,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                 if (call.snapshotId != original.id) {
                     reject("완료는 현재 관찰의 snapshotId가 필요합니다."); return null
                 }
+                awaitPraise()
                 val latest = device.observe()
                 val nativeEvidence=original.complete && call.evidenceNodeIds.isNotEmpty() && call.evidenceNodeIds.all { Grounding.resolve(original,latest,it)!=null }
                 val visualEvidence=call.region?.let{Grounding.visualTarget(image,original,latest,it)}!=null
@@ -329,7 +389,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                 result("completed_with_evidence", call.summary, latest)
                 image = null; targetElement = null
                 publish(state.value.copy(phase = Phase.COMPLETE, message = call.instruction ?: "안내를 마쳤어요.", pending = null, target = null, screen = latest))
-                device.speak(state.value.message)
+                repeat()
                 recorder.event("completed", call.summary)
             }
         }
@@ -339,19 +399,28 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
     private fun waitFor(call: ToolCall, phase: Phase, message: String, target: com.example.aplassistmvp0.accessibility.NodeBounds?) {
         failures = 0; automaticTools = 0
         observedAction=null
+        editedInput=false
         publish(state.value.copy(phase = phase, message = message, pending = call, target = target))
         recorder.event("waiting_user", mapOf("callId" to call.callId, "phase" to phase.name))
         device.speak(message)
     }
     private fun settle(call: ToolCall, status: String, detail: String, answer: String? = null) {
         if(status=="user_answer" && answer!=null) userAnswers += UserAnswer(call.question.orEmpty(),answer)
+        val before=state.value.screen
+        val previousTarget=targetElement
+        val receivedEdit=editedInput
+        val matchedAction=status=="action_observed"||
+            (status=="screen_changed"||status=="content_changed")&&observedAction==call.callId
         cancelWork()
         val token = generation
         targetElement = null; device.stopSpeech(); image = null; settling = call
-        publish(state.value.copy(phase = Phase.THINKING, message = "바뀐 화면을 확인하고 있어요.", pending = null, target = null))
+        publish(state.value.copy(phase = Phase.THINKING, message = GuidanceThinking, pending = null, target = null,stepFeedback=null))
         job = scope.launch {
             try {
-                delay(450)
+                // These actions finish in the guide or in an already open editor. A fresh read
+                // is still required, but there is no external navigation to settle first.
+                val finishedEditing=status=="user_confirmed_action"&&call.action==Action.INPUT
+                if(status!="user_answer"&&!finishedEditing)delay(450)
                 val observed = withTimeout(8000) { device.observe() }
                 if (token != generation) return@launch
                 if(status=="action_observed"&&basis?.sameContent(observed)==true){
@@ -368,6 +437,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                 append(call, ToolResult(call.callId, status, detail, observed, answer = answer))
                 settling = null
                 automaticTools = 0
+                if(before!=null&&stepVerified(call,status,before,previousTarget,observed,receivedEdit,matchedAction))praiseStep()
                 launchLoop(observed)
             } catch (_: TimeoutCancellationException) {
                 if (token == generation) {
@@ -385,5 +455,29 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                 }
             }
         }
+    }
+
+    private fun stepVerified(call:ToolCall,status:String,before:Observation,target:Element?,after:Observation,
+        receivedEdit:Boolean,matchedAction:Boolean):Boolean{
+        val sameWindow=before.packageName==after.packageName&&before.windowId==after.windowId&&before.epoch==after.epoch
+        if(status=="user_confirmed_action"){
+            if(!sameWindow)return call.action in setOf(Action.BACK,Action.HOME,Action.NOTIFICATIONS,Action.QUICK_SETTINGS)
+            val nodeId=target?.id?:return false
+            val actual=Grounding.resolve(before,after,nodeId)?:return false
+            if(call.action==Action.INPUT){
+                val entered=actual.hasInput?:return false
+                val previous=target.hasInput?:return false
+                return entered!=previous||(entered&&receivedEdit)
+            }
+            return call.action in setOf(Action.DRAG,Action.HOLD_DRAG,Action.ADJUST,Action.ZOOM_IN,Action.ZOOM_OUT)&&actual.bounds!=target.bounds
+        }
+        if(!matchedAction||target==null)return false
+        if(!sameWindow)return true
+        if(Grounding.resolve(before,after,target.id)==null)return before.complete&&after.complete
+        if(!before.complete||!after.complete)return false
+        // A bound event and a changed control group indicate progress. Decorative text updates alone don't.
+        fun controls(screen:Observation)=screen.elements.filter{it.visible&&(it.clickable||it.editable||it.scrollable)}
+            .map{it.copy(id=0,display=null)}
+        return controls(before)!=controls(after)
     }
 }

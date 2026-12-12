@@ -15,10 +15,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -76,7 +74,7 @@ import kotlin.math.roundToInt
             onPrevious={elapsed=ScreenSetupTour.move(index,-1,steps.size)*ScreenSetupTour.StepMs},
             onNext={elapsed=ScreenSetupTour.move(index,1,steps.size)*ScreenSetupTour.StepMs},
             onToggle={val ended=elapsed>=total;if(ended)elapsed=0;playing=if(ended)true else!playing})
-    },footer=footer)
+    },footer=footer,captionBeforeScene=true)
 }
 
 @Composable internal fun ScreenSetupPhoneScene(step:ScreenSetupStep,progress:Float,modifier:Modifier=Modifier,motion:Boolean=true){
@@ -124,7 +122,7 @@ import kotlin.math.roundToInt
                 Spacer(Modifier.weight(1f))
                 Text(if(step==ScreenSetupStep.CONFIRM)"허용하면 완료를 알려드려요"else UiCopy.PipAfterAction,fontSize=SetupCueStyle.HintSp.sp,lineHeight=SetupCueStyle.HintLineSp.sp,fontWeight=FontWeight.Medium,color=SamsungPreviewStyle.Ink)
             }else{
-                Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){AppGlyph(Glyph.BACK,color=SamsungPreviewStyle.Ink);Spacer(Modifier.width(10.dp));Text(step.title,style=MaterialTheme.typography.titleMedium,fontSize=if(inPhone)28.sp else MaterialTheme.typography.titleMedium.fontSize,color=SamsungPreviewStyle.Ink)}
+                Row(Modifier.heightIn(min=Foundation.HeaderTouchDp.dp),verticalAlignment=Alignment.CenterVertically){AppGlyph(Glyph.BACK,color=SamsungPreviewStyle.Ink);Spacer(Modifier.width(Foundation.IconGapDp.dp));Text(step.title,style=MaterialTheme.typography.titleMedium,fontSize=if(inPhone)28.sp else MaterialTheme.typography.titleMedium.fontSize,color=SamsungPreviewStyle.Ink)}
                 Spacer(Modifier.height(12.dp))
                 if(step==ScreenSetupStep.ACCESSIBILITY)PreviewRow("시인성 향상",Modifier,inPhone=inPhone)
                 if(step==ScreenSetupStep.APPS)PlaceholderRow()
@@ -142,8 +140,8 @@ import kotlin.math.roundToInt
         }
         target?.takeIf{it.width>0&&it.height>0&&!accepted}?.let{r->
             androidx.compose.foundation.Canvas(Modifier.matchParentSize()){
-                drawRoundRect(Color(Foundation.Green),Offset(r.left,r.top),androidx.compose.ui.geometry.Size(r.width,r.height),androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),style=Stroke(2.dp.toPx()))
-                if(pressed)drawCircle(Color(Foundation.Green).copy(alpha=.22f),14.dp.toPx(),r.center)
+                drawGuideFocus(r)
+                if(pressed)drawCircle(Color(Foundation.GestureContact).copy(alpha=.22f),Foundation.ContactIndicatorRadiusDp.dp.toPx(),r.center)
             }
             if(motion&&progress<.55f)SetupTapHand(r,size,progress)
         }

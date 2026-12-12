@@ -111,6 +111,21 @@ class PrivacyGatewayTest {
         assertTrue(1 in out.privateNodes.getValue(7))
     }
 
+    @Test fun previousSensitiveScreenAndCapturedMessageStayProtectedAfterScreenChanges() {
+        val current = screen("com.android.settings", node(1, "설정"))
+        val bank = screen("com.kbstar.kbbank", node(1, "인증번호 482913")).copy(id = 5)
+        val captured = screen("com.kakao.talk", node(6, "우산 챙겨와", "com.kakao.talk:id/message")).copy(id = 6)
+        val call = ToolCall("list-1", Tool.LIST_APPS, "앱 목록")
+        val history = listOf(Exchange(call, ToolResult("list-1", "ok", "조회 완료", bank,
+            listOf(AppEntry("dev.example.custom", "별칭 alias@example.com")))))
+        val source = request("앱 열기", current, image = ScreenImage(captured, "AAAA", 540, 1170)).copy(history = history)
+        val protected = PrivacyGateway().protect(source, PseudonymVault())
+        assertFalse(json(protected.request).contains("482913"))
+        assertFalse(json(protected.request).contains("alias@example.com"))
+        assertEquals(setOf(6), protected.privateNodes[captured.id])
+        assertNull(PrivacyGateway().protect(source.copy(image = ScreenImage(bank, "AAAA", 540, 1170)), PseudonymVault()).request.image)
+    }
+
     /** 400개 노드(현재 관찰 최대치)에서 규칙·토큰 레이어 시간. 실제 기기 수치는 아니며 JVM 기준선이다. */
     @Test fun ruleLayersStayFastOnAFullScreen() {
         val nodes = (1..400).map { node(it, if (it % 10 == 0) "김민수님 010-1234-${1000 + it}" else "설정 항목 $it 번째 메뉴") }

@@ -2,7 +2,12 @@ package dev.ccomet.chanchanhi04.agent
 
 import com.example.aplassistmvp0.accessibility.NodeBounds
 
+internal const val GuidancePraise = "잘하셨어요!"
+internal const val GuidanceThinking = "생각 중이에요"
+internal const val GuidanceWaiting = "잠시만 기다려주세요"
+
 enum class Phase { IDLE, THINKING, GUIDING, QUESTION, OPEN_APP, PAUSED, ERROR, COMPLETE, STOPPED }
+enum class StepFeedback { PRAISE, WAITING }
 enum class Tool { OBSERVE, CAPTURE_SCREEN, LIST_APPS, UPDATE_PLAN, OPEN_APP, GUIDE, ASK_USER, FINISH }
 enum class Action { TAP, DOUBLE_TAP, LONG_PRESS, SWIPE_UP, SWIPE_DOWN, SWIPE_LEFT, SWIPE_RIGHT, DRAG, HOLD_DRAG, ZOOM_IN, ZOOM_OUT, INPUT, ADJUST, BACK, HOME, NOTIFICATIONS, QUICK_SETTINGS }
 data class PlanStep(val step: String, val status: String)
@@ -45,7 +50,8 @@ data class Exchange(val call: ToolCall, val result: ToolResult)
 data class UserAnswer(val question: String, val answer: String)
 data class AgentRequest(val goal: String, val plan: List<PlanStep>, val screen: Observation,
                         val history: List<Exchange>, val omittedExchanges: Int, val image: ScreenImage?, val lastModelError: String? = null,
-                        val userAnswers: List<UserAnswer> = emptyList(), val taskContext:String? = null)
+                        val userAnswers: List<UserAnswer> = emptyList(), val taskContext:String? = null,
+                        val sessionId: String? = null)
 class ModelOutputFailure(val reason: String) : IllegalStateException("AI 답변 형식을 다시 확인하고 있어요.")
 class ObservationUnavailable(val reason:String):IllegalStateException("이 화면의 정보를 읽을 수 없어요. 설정을 마친 뒤 다시 확인해주세요.")
 
@@ -53,8 +59,13 @@ data class AgentState(
     val sessionId: String = "", val phase: Phase = Phase.IDLE, val goal: String = "",
     val message: String = "무엇을 도와드릴까요?", val plan: List<PlanStep> = emptyList(),
     val pending: ToolCall? = null, val screen: Observation? = null,
-    val target: NodeBounds? = null, val turns: Int = 0,
+    val target: NodeBounds? = null, val turns: Int = 0, val stepFeedback: StepFeedback? = null,
 )
+internal fun AgentState.thinkingMessage():String=when(stepFeedback){
+    StepFeedback.PRAISE->GuidancePraise
+    StepFeedback.WAITING->GuidanceWaiting
+    null->GuidanceThinking
+}
 data class UserInteraction(val serial: Long, val packageName: String, val windowId: Int,
                            val path: String?, val resource: String?, val kind: String)
 
@@ -76,13 +87,15 @@ interface SessionRecorder {
 
 /** No application-name, goal-name or label allowlists. Rebind only a unique current public identity. */
 object Grounding {
-    private fun normal(s: String) = s.trim().replace(Regex("\\s+"), " ")
+    private val spaces=Regex("\\s+")
+    private fun normal(s: String) = s.trim().replace(spaces, " ")
     fun resolve(original: Observation, latest: Observation, id: Int): Element? {
         if (original.packageName != latest.packageName || original.windowId != latest.windowId || original.epoch != latest.epoch) return null
         val source = original.elements.singleOrNull { it.id == id } ?: return null
-        return latest.elements.filter {
+        val sourceLabel=normal(source.label)
+        return latest.elements.asSequence().filter {
             it.visible && it.enabled && !it.bounds.isEmpty && it.resource == source.resource &&
-                it.role == source.role && normal(it.label) == normal(source.label) &&
+                it.role == source.role && normal(it.label) == sourceLabel &&
                 it.clickable == source.clickable && it.editable == source.editable && it.scrollable == source.scrollable &&
                 it.checked == source.checked && it.selected == source.selected && it.value == source.value && it.state == source.state &&
                 (source.resource != null || it.path == source.path)

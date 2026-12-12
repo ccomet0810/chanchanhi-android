@@ -18,6 +18,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -51,8 +57,12 @@ object Foundation {
     const val TouchDp=64
     const val ActionHorizontalPaddingDp=16
     const val ActionVerticalPaddingDp=12
-    const val IconDp=28
-    const val SmallIconDp=24
+    const val IconGapDp=8
+    const val CompactIconDp=20
+    const val IconDp=24
+    const val EmphasisIconDp=32
+    const val HeroIconDp=64
+    const val BorderDp=1
     const val GapDp=12
     const val HeaderTouchDp=48
     const val HeaderTitleGapDp=0
@@ -64,22 +74,50 @@ object Foundation {
     const val SheetMarginDp=12
     const val ButtonRadiusDp=20
     const val CardRadiusDp=24
-    const val SheetRadiusDp=28
+    const val SheetRadiusDp=CardRadiusDp
     const val MaxWidthDp=560
-    const val SheetAlpha=246
-    const val PanelBorder=0xFF56745F.toInt()
+    const val PanelBorder=Outline
     const val PanelShadow=0x55334B3C
-    const val PanelBorderDp=2
-    const val PanelElevationDp=12
+    const val PanelElevationDp=6
     const val PanelShadowInsetDp=8
+    const val CompactPanelPaddingDp=4
     const val MotionMs=320
+    const val GuideTransitionMs=200L
+    const val GuideMenuMaxWidthDp=320
+    const val GuideTargetGapDp=24
+    const val GuideGripWidthDp=32
+    const val GuideGripHeightDp=4
+    const val ThinkingScrimAlpha=76
+    const val ThinkingSurface=0xF4FFFFFF.toInt()
+    const val FocusScrimAlpha=96
     const val GestureSpeed=.75f
     const val FocusStrokeDp=3
+    const val FocusHaloDp=1
     const val FocusRadiusDp=8
+    const val FocusCutoutPaddingDp=4
+    const val ContactIndicatorRadiusDp=14
+    const val GuideHighlight=0xFF28784F.toInt()
+    const val GestureHandSurface=Surface
+    const val GestureHandOutline=Green
+    const val GuideCommandLabel=0xFF000000.toInt()
+    const val GuideScrim=0xFF000000.toInt()
+    const val CompactContentHeightDp=360
+    const val GestureContact=GuideHighlight
+    const val FocusHandReachDp=145
     const val VoicePreviewLines=2
     const val VoiceTitleMaxHeightFraction=.4f
-    const val SuccessIconDp=80
     const val SuccessMinHeightDp=280
+}
+
+internal fun DrawScope.drawGuideFocus(bounds: Rect) {
+    val padding = Foundation.FocusCutoutPaddingDp.dp.toPx()
+    val corner = CornerRadius(Foundation.FocusRadiusDp.dp.toPx())
+    val position = Offset(bounds.left - padding, bounds.top - padding)
+    val extent = Size(bounds.width + 2 * padding, bounds.height + 2 * padding)
+    drawRoundRect(Color(Foundation.Surface), position, extent, corner,
+        style = Stroke((Foundation.FocusStrokeDp + 2 * Foundation.FocusHaloDp).dp.toPx()))
+    drawRoundRect(Color(Foundation.GuideHighlight), position, extent, corner,
+        style = Stroke(Foundation.FocusStrokeDp.dp.toPx()))
 }
 
 /** PiP cues have a compact type scale; normal pages retain the large user-facing scale. */
@@ -105,15 +143,16 @@ object SetupCueStyle{
 
 object UiCopy{
     const val EndGuidance="안내 종료"
-    const val PipAfterAction="누른 뒤, 안내창에서 →를 눌러주세요."
+    const val Thinking=dev.ccomet.chanchanhi04.agent.GuidanceThinking
+    const val PipAfterAction="누른 뒤, 안내창의 다음 버튼을 눌러주세요."
 }
 
 /** Shared with the native guidance surface; used by live speech input and the simulation. */
 @Composable fun AssistantSurface(modifier:Modifier=Modifier,content:@Composable ()->Unit){
     val shape=RoundedCornerShape(Foundation.SheetRadiusDp.dp)
     Surface(modifier.shadow(Foundation.PanelElevationDp.dp,shape,clip=false,ambientColor=Color(Foundation.PanelShadow),spotColor=Color(Foundation.PanelShadow)),
-        shape=shape,color=Color(Foundation.Surface).copy(alpha=Foundation.SheetAlpha/255f),
-        border=BorderStroke(Foundation.PanelBorderDp.dp,Color(Foundation.PanelBorder)),content=content)
+        shape=shape,color=Color(Foundation.Surface),
+        border=BorderStroke(Foundation.BorderDp.dp,Color(Foundation.PanelBorder)),content=content)
 }
 
 /** Google's official Material Symbols Rounded; paths and provenance are vendored, never redrawn. */
@@ -128,7 +167,8 @@ enum class Glyph(@param:DrawableRes val resource:Int) {
     PREVIOUS_SCENE(R.drawable.ms_skip_previous), NEXT_SCENE(R.drawable.ms_skip_next),
     PLAY(R.drawable.ms_play_arrow), PAUSE(R.drawable.ms_pause), REPEAT(R.drawable.ms_replay), LOG(R.drawable.ms_history),
     LINK(R.drawable.ms_link), SHIELD(R.drawable.ms_accessibility_new), CHEVRON(R.drawable.ms_chevron_right),
-    ASSISTANT(R.drawable.ms_assistant), SEND(R.drawable.ms_send), CAMERA(R.drawable.ms_photo_camera), PHOTOS(R.drawable.ms_photo_library)
+    ASSISTANT(R.drawable.ms_assistant), SEND(R.drawable.ms_send), CAMERA(R.drawable.ms_photo_camera), PHOTOS(R.drawable.ms_photo_library),
+    RECENTS(R.drawable.ms_view_carousel), REPORT(R.drawable.ms_bug_report)
 }
 fun symbolDrawable(context:Context,glyph:Glyph,size:Int,tint:Int=Foundation.Green):Drawable =
     requireNotNull(ContextCompat.getDrawable(context,glyph.resource)).mutate().apply{setTint(tint);setBounds(0,0,size,size)}
@@ -161,11 +201,11 @@ fun symbolDrawable(context:Context,glyph:Glyph,size:Int,tint:Int=Foundation.Gree
     val padding=PaddingValues(Foundation.ActionHorizontalPaddingDp.dp,Foundation.ActionVerticalPaddingDp.dp)
     val body:@Composable RowScope.()->Unit={
         AppGlyph(glyph,color=if(!enabled)Color(Foundation.Muted)else if(secondary)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary)
-        Spacer(Modifier.width(Foundation.GapDp.dp))
+        Spacer(Modifier.width(Foundation.IconGapDp.dp))
         Text(label,Modifier.weight(1f,fill=false),textAlign=TextAlign.Center,style=MaterialTheme.typography.labelLarge)
     }
     if(secondary)OutlinedButton(onClick,sizing,enabled=enabled,shape=shape,
-        border=BorderStroke(1.5.dp,if(enabled)MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
+        border=BorderStroke(Foundation.BorderDp.dp,if(enabled)MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
         colors=ButtonDefaults.outlinedButtonColors(containerColor=Color.White,disabledContentColor=Color(Foundation.Muted)),contentPadding=padding,content=body)
     else Button(onClick,sizing,enabled=enabled,shape=shape,
         colors=ButtonDefaults.buttonColors(disabledContainerColor=Color(Foundation.Disabled),disabledContentColor=Color(Foundation.Muted)),contentPadding=padding,content=body)
@@ -177,7 +217,7 @@ fun symbolDrawable(context:Context,glyph:Glyph,size:Int,tint:Int=Foundation.Gree
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 Text(title,style=MaterialTheme.typography.titleMedium);if(status!=null)Text(status,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            AppGlyph(if(enabled)Glyph.CHEVRON else Glyph.CHECK,Modifier.size(24.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+            AppGlyph(if(enabled)Glyph.CHEVRON else Glyph.CHECK,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

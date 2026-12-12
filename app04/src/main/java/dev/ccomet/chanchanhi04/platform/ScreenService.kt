@@ -63,15 +63,15 @@ class ScreenService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         if(destroyed||!::overlay.isInitialized)return
-        // IME/window events may have no package or belong to our own focused answer field.
-        // They still change the safe area, but must not enter the agent's external-screen history.
-        overlay.safeInsetsChanged()
+        // Keyboard and window changes affect layout. Text edits and scroll events still
+        // refresh the observed target, without remeasuring every overlay window first.
+        val windowEvent=event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        if(windowEvent||event.eventType==AccessibilityEvent.TYPE_VIEW_FOCUSED)overlay.safeInsetsChanged()
         val pkg = event.packageName?.toString() ?: return
         // Window focus may be published after its state event. Bind this metadata to the
         // focused window ID when reading it, rather than dropping that transition here.
         if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&event.windowId>=0)focusedIdentity=event.windowId to pkg
         if (pkg == packageName || destroyed || !::overlay.isInitialized) return
-        val windowEvent=event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED
         if(!windowEvent && event.windowId>=0 && event.windowId!=lastObservation?.windowId && windows.none{it.id==event.windowId})return
         visualGeneration++
         if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED) windowGeneration++
@@ -176,12 +176,22 @@ class ScreenService : AccessibilityService() {
         val pkg = root.packageName?.toString() ?: run{lastReadFailure="missing_package";return null}
         if (pkg == packageName){lastReadFailure="own_window";return null}
         val readWindowId=root.windowId
-        val parsed = parser.parse(root)
-        if(began!=windowGeneration){lastReadFailure="window_changed_during_read";return null}
         val metrics = if (Build.VERSION.SDK_INT >= 30) getSystemService(WindowManager::class.java).currentWindowMetrics.bounds else {
             val m = android.util.DisplayMetrics(); @Suppress("DEPRECATION")
             getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(m); android.graphics.Rect(0,0,m.widthPixels,m.heightPixels)
         }
+        val rootBounds=android.graphics.Rect().also(root::getBoundsInScreen)
+        // A display-sized root can be shifted offscreen during an app's opening animation.
+        // Let the normal observation retry reacquire it before publishing any target coordinates.
+        val shiftingHorizontally=rootBounds.width()==metrics.width()&&rootBounds.left!=metrics.left
+        val shiftingVertically=rootBounds.height()==metrics.height()&&rootBounds.top!=metrics.top
+        if(shiftingHorizontally||shiftingVertically){
+            if(Build.VERSION.SDK_INT>=33)clearCachedSubtree(root)
+            lastReadFailure="offscreen_transition"
+            return null
+        }
+        val parsed = parser.parse(root)
+        if(began!=windowGeneration){lastReadFailure="window_changed_during_read";return null}
         val public = parsed.allNodes.filter { it.visibleToUser && !it.password }.map { node ->
             Element(node.id,node.path,node.viewIdResourceName,node.className?.substringAfterLast('.') ?: "View",
                 AccessibilityNodePrivacy.redactIdentifiers(node.displayLabel).take(500),node.bounds,node.enabled,node.visibleToUser,

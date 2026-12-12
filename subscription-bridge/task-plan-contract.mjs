@@ -99,33 +99,36 @@ function validPreparation(value,input){
   if(!ids.length&&!gate)return false;
   return ids.every(id=>value.conditions.some(c=>c.requirementId===id&&c.phase==='PREPARATION'&&ready(c)));
 }
-export function validTaskPlanResult(value,request){
-  if(!matches(value,taskPlanSchema))return false;
-  if(!validTaskGraph(value))return false;
-  let input;try{input=JSON.parse(request.input[0].content)}catch{return false}
-  if(!validValueEvidence(value,input))return false;
-  if(input?.observationComplete===false&&(value.kind==='COMPLETE'||value.effect==='COMMIT'))return false;
-  if(new Set(value.actionGates.map(g=>g.targetNodeId)).size!==value.actionGates.length)return false;
+// Only fixed reason codes may leave this validator. Screen labels and AI output stay out of diagnostics.
+export function taskPlanResultProblem(value,request){
+  if(!matches(value,taskPlanSchema))return 'task_plan_schema';
+  if(!validTaskGraph(value))return 'task_plan_graph';
+  let input;try{input=JSON.parse(request.input[0].content)}catch{return 'task_plan_context'}
+  if(!input||typeof input!=='object'||Array.isArray(input))return 'task_plan_context';
+  if(!validValueEvidence(value,input))return 'task_plan_value_evidence';
+  if(input.observationComplete===false&&(value.kind==='COMPLETE'||value.effect==='COMMIT'))return 'task_plan_partial_observation';
+  if(new Set(value.actionGates.map(g=>g.targetNodeId)).size!==value.actionGates.length)return 'task_plan_preparation';
   if(value.actionGates.some(g=>!g.conditionKeys.length||new Set(g.conditionKeys).size!==g.conditionKeys.length||
     g.conditionKeys.some(key=>!value.conditions.some(c=>c.key===key&&c.phase==='PREPARATION'))||
-    !value.conditions.some(c=>g.conditionKeys.includes(c.key)&&c.required)))return false;
-  if(value.effect==='COMMIT'&&!value.actionGates.some(g=>g.targetNodeId===value.targetNodeId))return false;
-  if(!validPreparation(value,input))return false;
+    !value.conditions.some(c=>g.conditionKeys.includes(c.key)&&c.required)))return 'task_plan_preparation';
+  if(value.effect==='COMMIT'&&!value.actionGates.some(g=>g.targetNodeId===value.targetNodeId))return 'task_plan_preparation';
+  if(!validPreparation(value,input))return 'task_plan_preparation';
   const ids=new Set((Array.isArray(input?.nodes)?input.nodes:[]).map(n=>n.id));
   const refs=[...value.relevantNodeIds,...value.newEventNodeIds,...value.outcomeNodeIds,...value.scopeNodeIds,...value.tasks.flatMap(t=>t.nodeIds),
     ...value.conditions.flatMap(c=>c.basis?.evidenceNodeIds??[]),...value.conditionEdits.flatMap(e=>e.basis.evidenceNodeIds),
     ...value.conditions.flatMap(c=>c.evidenceNodeIds),...value.actionGates.map(g=>g.targetNodeId),...(value.targetNodeId===null?[]:[value.targetNodeId])];
-  if(refs.some(id=>!ids.has(id)))return false;
-  if(value.kind==='ASK'?!value.question:value.question!==null)return false;
-  if(value.kind==='GUIDE'&&(value.targetNodeId===null||value.operation==='NONE'))return false;
-  if(value.kind==='WAIT'&&value.waitKind==='NONE')return false;
-  if(value.effect==='COMMIT'&&(value.kind!=='GUIDE'||value.operation!=='TAP'))return false;
-  if(['SUCCEEDED','FAILED'].includes(value.commitOutcome)&&!value.outcomeNodeIds.length)return false;
+  if(refs.some(id=>!ids.has(id)))return 'task_plan_node_reference';
+  if(value.kind==='ASK'?!value.question:value.question!==null)return 'task_plan_action';
+  if(value.kind==='GUIDE'&&(value.targetNodeId===null||value.operation==='NONE'))return 'task_plan_action';
+  if(value.kind==='WAIT'&&value.waitKind==='NONE')return 'task_plan_action';
+  if(value.effect==='COMMIT'&&(value.kind!=='GUIDE'||value.operation!=='TAP'))return 'task_plan_action';
+  if(['SUCCEEDED','FAILED'].includes(value.commitOutcome)&&!value.outcomeNodeIds.length)return 'task_plan_outcome';
   const receipts=new Set((Array.isArray(input?.operationHistory)?input.operationHistory:[])
     .map(r=>r.receiptId).filter(id=>Number.isSafeInteger(id)&&id>0));
-  if((value.commitOutcome==='NONE')!==(value.outcomeReceiptId===null))return false;
-  if(value.outcomeReceiptId!==null&&!receipts.has(value.outcomeReceiptId))return false;
+  if((value.commitOutcome==='NONE')!==(value.outcomeReceiptId===null))return 'task_plan_outcome';
+  if(value.outcomeReceiptId!==null&&!receipts.has(value.outcomeReceiptId))return 'task_plan_outcome';
   if(value.kind==='COMPLETE'&&(input?.requiresNewEvent===true||value.goalKind==='NEW_EVENT')&&
-    (!value.newEventNodeIds.length||value.commitOutcome!=='SUCCEEDED'||value.outcomeReceiptId===null))return false;
-  return value.message.length>0&&value.message.length<=320&&validConditionProposal(value,input);
+    (!value.newEventNodeIds.length||value.commitOutcome!=='SUCCEEDED'||value.outcomeReceiptId===null))return 'task_plan_outcome';
+  if(!value.message.length||value.message.length>320)return 'task_plan_action';
+  return validConditionProposal(value,input)?null:'task_plan_conditions';
 }

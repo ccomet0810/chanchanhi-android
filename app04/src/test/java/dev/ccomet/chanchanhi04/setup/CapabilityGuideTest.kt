@@ -58,8 +58,15 @@ class CapabilityGuideTest{
         CapabilityGuideModel(delegate,{context},{SetupSnapshot(true,true,false)}).next(original)
         assertSame(original,seen);assertNull(seen!!.taskContext)
     }
-    @Test fun anUnreadableScreenNeverInventsAnAppOrATap(){
-        val message=CapabilityTaskContext.unavailableMessage()
-        assertTrue(message.contains("읽을 수 없어"));assertFalse(message.contains("마이크를 허용"));assertFalse(message.contains("뒤로가기"))
+    @Test fun anUnreadableScreenIdentifiesTheInstalledAssistantWithoutInventingATap(){
+        val message=CapabilityTaskContext.unavailableMessage(context,SetupSnapshot(true,true,false))
+        assertTrue(message.contains("읽을 수 없어"))
+        assertTrue(message.contains("‘chanchanhi-test’을 선택"))
+        assertFalse(message.contains("뒤로가기"))
+    }
+    @Test fun anAlreadySelectedAssistantAdvancesToInvocationWithoutAnotherScreenRead(){
+        val message=CapabilityTaskContext.unavailableMessage(context,SetupSnapshot(true,true,true))
+        assertTrue(message.contains("옆 버튼을 길게"))
+        assertFalse(message.contains("목록에서"))
     }
 }

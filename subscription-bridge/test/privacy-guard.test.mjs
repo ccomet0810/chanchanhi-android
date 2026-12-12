@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertNoRawPii, findRawPii, inputTexts } from '../privacy-guard.mjs';
 
+test('Decisions scans user text and visible labels in choice descriptions', () => {
+  const choice = { value: 'node_1', description: '연락처 [전화번호1]' };
+  const questions = [{ type: 'choice', name: 'next', instructions: '다음 버튼을 고르세요', choices: [choice] }];
+  assert.doesNotThrow(() => assertNoRawPii({ input: '[전화번호1] 연락처 열기', questions }));
+  assert.throws(() => assertNoRawPii({ input: '010-5555-0123 연락처 열기', questions }), { code: 'privacy_blocked' });
+  assert.throws(() => assertNoRawPii({ input: '연락처 열기', questions: [
+    { ...questions[0], choices: [{ ...choice, description: '연락처 alias@example.com' }] },
+  ] }), { code: 'privacy_blocked' });
+});
+
 const request = content => ({ input: [{ role: 'user', content }] });
 
 test('masked tokens and ordinary screen text pass through', () => {

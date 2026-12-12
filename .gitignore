@@ -27,3 +27,8 @@ local.properties
 *pairing*.txt
 kakao_*.xml
 window_dump*.xml
+
+*.token
+*.secret
+*.sqlite*
+__pycache__/

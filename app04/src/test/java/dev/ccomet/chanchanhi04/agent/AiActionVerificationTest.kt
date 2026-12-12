@@ -59,11 +59,47 @@ class AiActionVerificationTest{
         d.current=d.current.copy(id=2,elements=listOf(d.current.elements.single().copy(hasInput=true)))
         loop.onObservation(d.current);advanceTimeBy(10000);runCurrent()
         assertEquals(1,seen.size);assertEquals(Phase.GUIDING,loop.state.value.phase)
-        loop.userFinished();advanceTimeBy(500);runCurrent()
+        loop.userFinished();advanceTimeBy(900);runCurrent()
         assertEquals("user_confirmed_action",seen.last().history.last().result.status)
         loop.answer("다른 앱이 열려요");advanceTimeBy(500);runCurrent()
         assertEquals("user_answer",seen.last().history.last().result.status)
         assertEquals("다른 앱이 열려요",seen.last().userAnswers.single().answer)
+    }
+    @Test fun praiseAndSlowModelRunTogetherAfterVerifiedNavigation()=runTest{
+        val device=Device(screen())
+        val reply=CompletableDeferred<ToolCall>()
+        val seen=mutableListOf<AgentRequest>()
+        val model=object:AgentModel{override suspend fun next(request:AgentRequest):ToolCall{
+            seen+=request
+            return if(seen.size==1)guide(request,1)else reply.await()
+        }}
+        val loop=AgentLoop(backgroundScope,model,device,Recorder())
+        loop.start("다음 창을 열어주세요");runCurrent()
+        loop.onInteraction(UserInteraction(1,"public.app",4,"0/1","public:id/control","click"))
+        device.current=screen().copy(id=2,windowId=5)
+        advanceTimeBy(500);runCurrent()
+        assertEquals(2,seen.size)
+        assertEquals(5,seen.last().screen.windowId)
+        assertEquals(StepFeedback.PRAISE,loop.state.value.stepFeedback)
+        advanceTimeBy(1000);runCurrent()
+        assertEquals(StepFeedback.WAITING,loop.state.value.stepFeedback)
+        reply.complete(guide(seen.last(),2));runCurrent()
+        assertEquals(Phase.GUIDING,loop.state.value.phase)
+        assertNull(loop.state.value.stepFeedback)
+    }
+    @Test fun clickAndDecorativeTextChangeDoNotEarnPraise()=runTest{
+        val device=Device(screen())
+        val model=object:AgentModel{override suspend fun next(request:AgentRequest):ToolCall{
+            if(request.history.isNotEmpty())awaitCancellation()
+            return guide(request,1)
+        }}
+        val loop=AgentLoop(backgroundScope,model,device,Recorder())
+        loop.start("버튼을 눌러주세요");runCurrent()
+        loop.onInteraction(UserInteraction(1,"public.app",4,"0/1","public:id/control","click"))
+        device.current=screen().copy(id=2,elements=listOf(node,node.copy(id=2,path="0/2",label="새 배너",resource="public:id/banner",clickable=false)))
+        advanceTimeBy(600);runCurrent()
+        assertEquals(Phase.THINKING,loop.state.value.phase)
+        assertNull(loop.state.value.stepFeedback)
     }
     @Test fun verifiedOsChangesInvalidateOldModelWorkButCannotResumeAUserPauseOrAnotherSession()=runTest{
         val pending=CompletableDeferred<ToolCall>();val seen=mutableListOf<AgentRequest>();val d=Device(screen())

@@ -79,7 +79,8 @@ class AgentLoopTest {
         val plan=listOf(PlanStep("시간 선택","in_progress"),PlanStep("요일과 저장","pending"))
         val model=Model{r,i->if(i==1)question(i).copy(plan=plan)else guide(r,i)}
         val loop=AgentLoop(backgroundScope,model,Device(screen()),Recorder());loop.start("알람 설정");runCurrent()
-        assertEquals(1,model.requests.size);loop.answer("평일 오전 7시 30분");advanceTimeBy(500);runCurrent()
+        assertEquals(1,model.requests.size);loop.answer("평일 오전 7시 30분");runCurrent()
+        assertEquals(2,model.requests.size)
         assertEquals(plan,model.requests.last().plan);assertEquals("평일 오전 7시 30분",model.requests.last().userAnswers.single().answer)
     }
     @Test fun `invalid combined plan and changed target cannot mutate the accepted plan`() = runTest {
@@ -104,7 +105,10 @@ class AgentLoopTest {
         device.current=device.current.copy(id=2,elements=listOf(node(editable=true).copy(hasInput=true)))
         loop.onInteraction(UserInteraction(1,"sample.app",4,"0/1","sample:id/control","text"));runCurrent()
         assertEquals(Phase.GUIDING,loop.state.value.phase);assertEquals(1,model.requests.size)
-        loop.userFinished();advanceTimeBy(500);runCurrent()
+        loop.userFinished();runCurrent()
+        assertEquals(2,model.requests.size)
+        assertEquals(StepFeedback.PRAISE,loop.state.value.stepFeedback)
+        advanceTimeBy(900);runCurrent()
         assertEquals(Phase.QUESTION,loop.state.value.phase)
         assertEquals("메시지 작성하기",model.requests.last().goal)
         assertEquals("user_confirmed_action",model.requests.last().history.single().result.status)

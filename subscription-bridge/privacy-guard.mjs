@@ -11,10 +11,19 @@ const RULES = [
 
 /** 요청 본문 중 사용자·화면 자료(input 텍스트)만 검사한다. instructions와 스키마는 운영자가 만든 고정 문구다. */
 export function inputTexts(request) {
-  const content = request?.input?.[0]?.content;
-  if (typeof content === 'string') return [content];
-  if (Array.isArray(content)) return content.filter(part => part?.type === 'input_text' && typeof part.text === 'string').map(part => part.text);
-  return [];
+  const questions = request?.questions;
+  const content = questions ? request.input : request?.input?.[0]?.content;
+  const texts = typeof content === 'string' ? [content] : [];
+  if (Array.isArray(content)) {
+    for (const part of content) if (part?.type === 'input_text' && typeof part.text === 'string') texts.push(part.text);
+  }
+  if (questions) {
+    for (const question of questions) {
+      texts.push(question.instructions);
+      for (const choice of question.choices) if (choice.description) texts.push(choice.description);
+    }
+  }
+  return texts;
 }
 
 export function findRawPii(texts) {

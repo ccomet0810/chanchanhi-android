@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -35,7 +36,8 @@ import dev.ccomet.chanchanhi04.setup.*
 
 /** One decision per page, large touch targets, durable drafts and no skip into the assistant. */
 @Composable fun StudyScreen(onSettings:()->Unit,onStartMission:()->Unit,onResumeMission:()->Unit,onClose:()->Unit,setup:SetupSnapshot,onSetup:(SetupRequirement)->Unit,repository:StudyRepository=AppRuntime.study,screenConnected:Boolean=setup.screen,initialReview:StudyPhase?=null,onReviewComplete:(()->Unit)?=null,
-    microphoneStatus:MicrophonePermissionStatus?=null,onRequestMicrophone:(()->Unit)?=null,onMicrophoneSettings:(()->Boolean)?=null,onMicrophonePrepared:()->Unit={},microphoneRequestEnabled:Boolean=true){
+    microphoneStatus:MicrophonePermissionStatus?=null,onRequestMicrophone:(()->Unit)?=null,onMicrophoneSettings:(()->Boolean)?=null,onMicrophonePrepared:()->Unit={},microphoneRequestEnabled:Boolean=true,
+    onDirectScreenSetup:(()->Unit)?=null,onScreenHelp:(()->Unit)?=null){
     val context=LocalContext.current;val repo=repository;val actualState by repo.state.collectAsState()
     val t=repo.rules.template;val introPages=StudyNavigation.onboarding(t)
     var reviewedName by rememberSaveable(actualState.uiEpoch,actualState.runId,actualState.phase){mutableStateOf<String?>(initialReview?.takeIf{actualState.phase!=StudyPhase.WITHDRAWN}?.name)}
@@ -56,6 +58,7 @@ import dev.ccomet.chanchanhi04.setup.*
     var imageConsent by rememberSaveable(state.uiEpoch,state.runId){mutableStateOf(actualState.captureConsent)}
     var details by rememberSaveable{mutableStateOf(false)}
     var screenDetails by rememberSaveable{mutableStateOf(false)}
+    var directScreenSetup by rememberSaveable(state.uiEpoch,state.runId){mutableStateOf(false)}
     fun put(key:String,value:Any){draft=JSONObject(draft.toString()).put(key,value);repo.saveDraft(section,draft);error=""}
     fun step(next:Int){index=next;if(reviewing)reviewIndex=next else put("_index",if(state.phase==StudyPhase.INTRO)StudyNavigation.introDraftIndex(next,t)else next)}
     fun perform(success:()->Unit={},action:()->Unit){if(busy)return;busy=true;error="";scope.launch{
@@ -67,10 +70,11 @@ import dev.ccomet.chanchanhi04.setup.*
     if(screenDetails){BackHandler{screenDetails=false};AccessDetailsScreen{screenDetails=false};return}
     if(details){BackHandler{details=false};StudyConsentDetails{details=false};return}
     val setupReady=setup.screen&&screenConnected
-    val screenUi=rememberScreenSetupPresentation(setupReady,setup.screen&&!screenConnected)
+    val screenUi=rememberScreenSetupPresentation(setupReady,setup.screen&&!screenConnected,directScreenSetup)
     val pipAllowed=rememberPipAllowed()
     val micStatus=microphoneStatus?:if(setup.microphone)MicrophonePermissionStatus.READY else MicrophonePermissionStatus.AVAILABLE
-    val permissions=PermissionJourney.observe(dev.ccomet.chanchanhi04.ScreenSetupHelp.supported(context),pipAllowed,setup.screen,screenConnected,micStatus)
+    val needsPip=!directScreenSetup&&!setupReady&&dev.ccomet.chanchanhi04.ScreenSetupHelp.supported(context)
+    val permissions=PermissionJourney.observe(needsPip,pipAllowed,setup.screen,screenConnected,micStatus)
     var title="";var body="";var progress="";var button="다음";var valid=false;var action:()->Unit={}
     val mission=repo.rules.missionFor(state)
     val preset=repo.rules.presetFor(state)
@@ -87,7 +91,7 @@ import dev.ccomet.chanchanhi04.setup.*
                     title="앱 권한 설정하기";body=""
                 }
             }
-            else {title="수집 내용 확인";body="참여 정보와 설문 응답, 안내 과정을 연구 서버에 기록해요. 화면 이미지 기록은 선택할 수 있어요."
+            else {title="수집 내용 확인";body="참여 정보와 설문 응답, 안내 과정을 연구 서버에 기록해요."
                 button="동의하고 시작";valid=permissions.complete&&recordsConsent&&research.enrolled;action={val images=imageConsent;perform{repo.consent(images)}}}
         }
         StudyPhase.PROFILE->{
@@ -124,10 +128,20 @@ import dev.ccomet.chanchanhi04.setup.*
                 action={submit("mission_pre_submitted",JSONObject().put("missionId",mission.getString("id")).put("confidence",draft.getInt("confidence")))}}
         }
         StudyPhase.TASK->{
-            title=if(showResult)"미션 결과를 알려주세요" else "미션 수행";body=if(showResult)"실제로 해본 결과를 선택해주세요." else mission.optString("description")
+            val assistantSetup=preset?.optString("scene")=="assistant-setup"
+            title=when{
+                showResult->"미션 결과를 알려주세요"
+                assistantSetup->"옆 버튼으로 찬찬히 열기"
+                else->mission.optString("title").ifBlank{"미션 수행"}
+            }
+            body=when{
+                showResult->"실제로 해본 결과를 선택해주세요."
+                assistantSetup->"설정 검색창이 나오면 ‘어시스턴트’를 입력하고, 기본 앱 목록에서 ‘찬찬히’를 골라요.\n\n설정을 마치면 홈 화면에서 옆 버튼을 길게 눌러 찬찬히를 열어보세요."
+                else->mission.optString("description")
+            }
             if(showResult){button="사용 후 설문으로";valid=draft.optString("outcome") in repo.rules.strings(mission.getJSONArray("outcomes"));action={AppRuntime.loop.stop();submit("mission_result_submitted",JSONObject().put("missionId",mission.getString("id")).put("outcome",draft.getString("outcome")))}}
             else {val resumable=agent.sessionId in state.sessions&&agent.phase in setOf(Phase.PAUSED,Phase.ERROR,Phase.GUIDING,Phase.QUESTION,Phase.OPEN_APP,Phase.THINKING)
-                button=if(resumable)"안내 이어가기" else "찬찬히로 미션 시작";valid=true;action={if(!setupReady)error="설정에서 화면 안내를 켜주세요." else if(resumable)onResumeMission()else onStartMission()}}
+                button=if(resumable)"안내 이어가기" else "안내 시작하기";valid=true;action={if(!setupReady)error="설정에서 화면 안내를 켜주세요." else if(resumable)onResumeMission()else onStartMission()}}
         }
         StudyPhase.COMPLETE->{title=if(onReviewComplete==null)"설문을 마쳤어요"else"수정 내용을 저장했어요";body=if(onReviewComplete==null)"설문에 참여해주셔서 감사합니다."else"변경한 응답을 저장했어요.";button=if(onReviewComplete==null)"찬찬히 사용하기"else"수정 마치기";valid=true;action={if(onReviewComplete==null)repo.acknowledgeComplete()else onReviewComplete()}}
         StudyPhase.WITHDRAWN->{title=if(repo.problem==null)"참여를 중단했어요" else "진행자를 불러주세요";body="다음 참여는 진행자가 준비해드릴게요.";button="앱 닫기";valid=true;action=onClose}
@@ -171,31 +185,39 @@ import dev.ccomet.chanchanhi04.setup.*
     val setupPlayer=state.phase==StudyPhase.INTRO&&index<introPages.length()&&introPages.getJSONObject(index).optString("id")=="setup"
     if(setupPlayer){
         PermissionsOnboardingPage(permissions,setup.screen,screenConnected,micStatus,screenUi,
-            onSettings=onSettings,onScreenSetup={onSetup(SetupRequirement.SCREEN)},
+            onSettings=onSettings,onScreenSetup={if(directScreenSetup&&onDirectScreenSetup!=null)onDirectScreenSetup()else onSetup(SetupRequirement.SCREEN)},
             onRequestMicrophone={onRequestMicrophone?.invoke()?:onSetup(SetupRequirement.MICROPHONE)},
             onMicrophoneSettings={if(onMicrophoneSettings?.invoke()!=true)error="앱 권한 화면을 열지 못했어요. 다시 눌러주세요."},
             onComplete={onMicrophonePrepared();if(reviewing)nextReview()else step(index+1)},onPrevious={previous()},
-            microphoneRequestEnabled=microphoneRequestEnabled,notice=error)
+            microphoneRequestEnabled=microphoneRequestEnabled,notice=error,onHelp=onScreenHelp,
+            onDirectScreenSetup=if(onDirectScreenSetup!=null&&!directScreenSetup)({directScreenSetup=true;onDirectScreenSetup()})else null)
         return
     }
     BackHandler(canPrevious&&!busy){previous()}
-    OnboardingPage(onSettings=onSettings,actions={Column{
+    val introPlayer=state.phase==StudyPhase.INTRO&&index<introPages.length()&&introPages.getJSONObject(index).optString("id")=="introduction"
+    val scroll=key(state.phase,state.runId,index,showResult,reviewing){rememberLazyListState()}
+    val compact=compactPageActions()
+    AppPage("찬찬히",onBack=if(compact&&canPrevious&&!busy)({previous()})else null,onSettings=onSettings,actions={Column{
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom=8.dp))
-        JourneyActions(if(busy)"저장 중"else button,{if(!busy)action()},valid&&!busy,onPrevious=if(canPrevious)({previous()})else null,previousEnabled=!busy)
+        if(!introPlayer&&state.phase!=StudyPhase.COMPLETE&&!busy)LazyContentPager(scroll)
+        JourneyActions(if(busy)"저장 중"else if(introPlayer)"사용 준비하기"else button,
+            {if(!busy)action()},valid&&!busy,onPrevious=if(canPrevious&&!compact)({previous()})else null,previousEnabled=!busy)
 
     }}){
         SurveyProgressInfo.forScreen(state.phase,if(state.phase==StudyPhase.TASK&&showResult)1 else index,t,missionPages=progressMissionPages)?.let{StudyProgress(it)}
-        val introPlayer=state.phase==StudyPhase.INTRO&&index<introPages.length()&&introPages.getJSONObject(index).optString("id")=="introduction"
         if(introPlayer){
-            IntroductionPreview(modifier=Modifier.weight(1f))
+            IntroductionOnboarding(modifier=Modifier.weight(1f))
         }else if(state.phase==StudyPhase.COMPLETE){
             SetupSuccess(Modifier.weight(1f).fillMaxWidth(),title=title,message=body)
-        }else LazyColumn(Modifier.weight(1f).selectableGroup(),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=18.dp)){
+        }else LazyColumn(Modifier.weight(1f).selectableGroup(),state=scroll,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=18.dp)){
             item{PageHeading(title,body,action=if(state.phase==StudyPhase.INTRO&&index==introPages.length())({InformationTextLink("자세히 보기"){details=true}})else null)}
             if(state.phase==StudyPhase.INTRO&&index==introPages.length()){
                 item{ConsentChoice("[필수] 참여 정보와 이용 기록 전송에 동의해요",recordsConsent,editable){recordsConsent=it;if(!it)imageConsent=false}}
                 if(android.os.Build.VERSION.SDK_INT>=30){
-                    item{ConsentChoice("[선택] 화면 이미지 기록에 동의해요",imageConsent,editable&&recordsConsent){imageConsent=it}}
+                    item{Column(verticalArrangement=Arrangement.spacedBy(Foundation.GapDp.dp)){
+                        Text("화면 이미지 기록은 체크하지 않아도 참여할 수 있어요.",style=MaterialTheme.typography.bodyMedium)
+                        ConsentChoice("[선택] 화면 이미지 기록에 동의해요",imageConsent,editable&&recordsConsent){imageConsent=it}
+                    }}
                 }
                 if(reviewing&&!recordsConsent)item{Text("동의를 철회하면 참여와 새 기록 수집을 중단해요. 이전 기록과 응답 이력은 보존돼요.",style=MaterialTheme.typography.bodyMedium)}
                 if(!research.enrolled)item{Column(verticalArrangement=Arrangement.spacedBy(8.dp)){

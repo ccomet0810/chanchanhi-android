@@ -74,6 +74,9 @@ class DesignSystemTest{
             assertEquals("Importance must not increase a single-line action's height",first.height,primary.measuredHeight)
             val primaryText=primary.getChildAt(1)as android.widget.TextView
             val secondaryText=first.getChildAt(1)as android.widget.TextView
+            val icon=first.getChildAt(0)
+            assertEquals((Foundation.IconDp*density).toInt(),icon.width)
+            assertEquals((Foundation.IconGapDp*density).toInt(),secondaryText.left-icon.right)
             assertTrue("All button labels must be bold",primaryText.typeface.isBold&&secondaryText.typeface.isBold)
             assertEquals(primaryText.textSize,secondaryText.textSize,.1f)
             val message=nativeGuidanceMessage(context,"버튼을 길게 눌러주세요.")

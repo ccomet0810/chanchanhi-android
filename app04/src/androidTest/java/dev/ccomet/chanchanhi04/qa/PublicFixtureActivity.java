@@ -17,6 +17,10 @@ public class PublicFixtureActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(24,70,24,24);
+        if (getIntent().getBooleanExtra("decisionFixture", false)) {
+            showDecisionFixture(root, getIntent().getBooleanExtra("requiresInput", false));
+            return;
+        }
         TextView banner=new TextView(this);banner.setText("공개 시험 배너");banner.setTextSize(18f);
         editor=new EditText(this);editor.setHint("시험 입력란");editor.setTextSize(22f);editor.setSingleLine(false);
         TextView result=new TextView(this);result.setText("입력 대기");result.setTextSize(22f);
@@ -35,6 +39,28 @@ public class PublicFixtureActivity extends Activity {
             row.setOnClickListener(v->result.setText("항목 "+number+" 선택됨"));rows.addView(row);}
         scroll.addView(rows);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));setContentView(root);
         if(getIntent().getBooleanExtra("dynamic",true))handler.postDelayed(new Runnable(){int count=0;@Override public void run(){if(ticking){banner.setText("공개 시험 배너 "+(++count));handler.postDelayed(this,60);}}},60);
+    }
+    private void showDecisionFixture(LinearLayout root, boolean requiresInput) {
+        TextView title = new TextView(this);
+        title.setText("공개 휴대폰 설정");
+        title.setTextSize(24f);
+        root.addView(title);
+        if (requiresInput) {
+            EditText input = new EditText(this);
+            input.setHint("시험 검색어");
+            input.setSingleLine(true);
+            root.addView(input);
+            root.setFocusableInTouchMode(true);
+            root.requestFocus();
+        }
+        for (String label : new String[]{"설정 검색", "공지사항", "화면 표시"}) {
+            Button button = new Button(this);
+            button.setText(label);
+            button.setTextSize(20f);
+            button.setOnClickListener(view -> title.setText(label));
+            root.addView(button);
+        }
+        setContentView(root);
     }
     @Override public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);

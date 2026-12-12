@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.ccomet.chanchanhi04.R
+import dev.ccomet.chanchanhi04.setup.ScreenSetupStep
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -32,7 +33,7 @@ private enum class SetupTargetKind{ITEM,SWITCH,POPUP_FOOTER}
 private data class SetupTarget(val instruction:String,val label:String,val kind:SetupTargetKind)
 private fun setupTargets(direct:Boolean,serviceName:String)=buildList{
     if(!direct){
-        add(SetupTarget("목록에서 ‘설치된 앱’을 눌러주세요.","설치된 앱",SetupTargetKind.ITEM))
+        add(SetupTarget("목록에서 ${ScreenSetupStep.ACCESSIBILITY.instruction}.","설치된 앱",SetupTargetKind.ITEM))
         add(SetupTarget("아래 이름을 눌러주세요.",serviceName,SetupTargetKind.ITEM))
     }
     add(SetupTarget("‘사용 안 함’ 옆의 버튼을 눌러주세요.","사용 안 함",SetupTargetKind.SWITCH))

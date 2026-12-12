@@ -18,15 +18,19 @@ import java.io.File
  * No Settings launch, accessibility toggle, session journal, participant record or permission change. */
 @RunWith(AndroidJUnit4::class)
 class AiSetupModelContractDeviceTest{
-    @Test fun actualTerraReceivesEverySyntheticSettingsObservationAndExactOwnAppIdentity()=runBlocking{
+    @Test fun configuredModelReceivesEverySyntheticSettingsObservationAndExactOwnAppIdentity()=runBlocking{
         assumeTrue(InstrumentationRegistry.getArguments().getString("runAiSetupLive")=="true")
         val app=InstrumentationRegistry.getInstrumentation().targetContext
         val ownLabel=app.packageManager.getApplicationLabel(app.applicationInfo).toString()
         val task=CapabilityGuideContext(SetupRequirement.ASSISTANT.goal(ownLabel),ownLabel,app.packageName,true)
-        val events=mutableListOf<String>();val packets=mutableListOf<JSONObject>()
+        val packets=mutableListOf<JSONObject>()
+        val responses=mutableListOf<JSONObject>()
         // This private in-memory trace deliberately never goes through AppRuntime/SessionLog.
-        val terra=V04Model(app){{kind,value->events+=kind;if(kind=="model_request")packets+=value as JSONObject}}
-        val model=CapabilityGuideModel(terra,{task},{SetupPermissions.read(app)})
+        val guidance=V04Model(app,hybrid=false){{kind,value->
+            if(kind=="model_request")packets+=value as JSONObject
+            if(kind=="model_response")responses+=value as JSONObject
+        }}
+        val model=CapabilityGuideModel(guidance,{task},{SetupPermissions.read(app)})
         fun node(id:Int,label:String,editable:Boolean=false)=Element(id,"0/$id","public.fixture:id/item$id","TextView",label,
             NodeBounds(20,120+id*100,900,200+id*100),true,true,!editable,editable,false,null,null,null,null)
         val screens=listOf(
@@ -44,7 +48,15 @@ class AiSetupModelContractDeviceTest{
             }
             tools+=call.tool.name
         }
-        assertEquals(screens.size,events.count{it=="model_response"})
+        val paid=dev.ccomet.chanchanhi04.BuildConfig.PAID_GUIDANCE
+        val expectedModel=if(paid)V04Model.PAID_MODEL else V04Model.MODEL
+        val expectedBilling=if(paid)"paid_api" else "chatgpt_subscription"
+        assertEquals(screens.size,responses.size)
+        responses.forEach { response ->
+            val reported=response.getString("model")
+            assertTrue(reported==expectedModel || reported.startsWith("$expectedModel-"))
+            assertEquals(expectedBilling,response.getJSONObject("serverTiming").getString("billingMode"))
+        }
         assertEquals(screens.size,packets.size)
         packets.forEachIndexed{index,packet->
             assertEquals(screens[index].packageName,packet.getJSONObject("screen").getString("packageName"))
@@ -52,8 +64,8 @@ class AiSetupModelContractDeviceTest{
             assertTrue(packet.getString("taskContext").contains("package=${app.packageName}"))
         }
         File(app.cacheDir,"ai-setup-fixture-contract.json").writeText(JSONObject()
-            .put("syntheticObservations",screens.size).put("modelResponses",events.count{it=="model_response"})
-            .put("tools",tools).put("model",V04Model.MODEL).put("reasoningEffort","low")
+            .put("syntheticObservations",screens.size).put("modelResponses",responses.size)
+            .put("tools",tools).put("model",expectedModel).put("billingMode",expectedBilling).put("reasoningEffort","low")
             .put("journalLinked",false).put("permissionsChanged",false).toString())
     }
 }

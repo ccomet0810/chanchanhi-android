@@ -31,8 +31,11 @@ import dev.ccomet.chanchanhi04.setup.MicrophonePermissionStatus
                 else->onRequest
             }
             val enabled=status!=MicrophonePermissionStatus.PENDING&&(ready||requestEnabled)
-            if(layout==PageLayout.ONBOARDING)JourneyActions(label,action,enabled,onPrevious=onBack,previousEnabled=status!=MicrophonePermissionStatus.PENDING)
-            else LargeAction(label,if(ready)Glyph.CHECK else Glyph.MIC,action,enabled=enabled)
+            Column{
+                MicrophonePreparationHint(status)
+                if(layout==PageLayout.ONBOARDING)JourneyActions(label,action,enabled,onPrevious=onBack,previousEnabled=status!=MicrophonePermissionStatus.PENDING)
+                else LargeAction(label,if(ready)Glyph.CHECK else Glyph.MIC,action,enabled=enabled)
+            }
     }) {
         if(ready)SetupSuccess(Modifier.weight(1f),title="마이크가 켜졌어요")
         else Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(Foundation.SectionGapDp.dp)) {
@@ -50,5 +53,13 @@ import dev.ccomet.chanchanhi04.setup.MicrophonePermissionStatus
 @Composable fun MicrophonePreparationContent(status:MicrophonePermissionStatus,modifier:Modifier=Modifier){
     if(status==MicrophonePermissionStatus.SETTINGS)Column(modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(Foundation.SectionGapDp.dp)){
         Text("앱 권한에서 마이크를 허용해주세요.",style=MaterialTheme.typography.bodyLarge)
-    }else MicrophonePermissionPreview(modifier)
+    }else MicrophonePermissionPreview(modifier,showCaption=false)
+}
+
+/** Place the system dialog's matching text next to the action that opens it. */
+@Composable internal fun MicrophonePreparationHint(status:MicrophonePermissionStatus){
+    if(status==MicrophonePermissionStatus.AVAILABLE||status==MicrophonePermissionStatus.RETRY){
+        Text(MicrophonePreviewStyle.Instruction,Modifier.fillMaxWidth().padding(bottom=Foundation.GapDp.dp),
+            style=MaterialTheme.typography.bodyMedium)
+    }
 }

@@ -8,10 +8,11 @@ data class PermissionJourney(val stage:PermissionStage) {
     val current get()=when(stage){PermissionStage.PIP->1;PermissionStage.ACCESSIBILITY->2;else->3}
     val completed get()=when(stage){PermissionStage.PIP->0;PermissionStage.ACCESSIBILITY->1;PermissionStage.MICROPHONE->2;PermissionStage.COMPLETE->3}
     companion object {
-        fun observe(pipRequired:Boolean,pipAllowed:Boolean,screenGranted:Boolean,screenConnected:Boolean,microphone:MicrophonePermissionStatus)=PermissionJourney(when {
+        fun observe(pipRequired:Boolean,pipAllowed:Boolean,screenGranted:Boolean,screenConnected:Boolean,microphone:MicrophonePermissionStatus,
+            microphoneRequired:Boolean=true)=PermissionJourney(when {
             pipRequired&&!pipAllowed->PermissionStage.PIP
             !screenGranted||!screenConnected->PermissionStage.ACCESSIBILITY
-            microphone!=MicrophonePermissionStatus.READY->PermissionStage.MICROPHONE
+            microphoneRequired&&microphone!=MicrophonePermissionStatus.READY->PermissionStage.MICROPHONE
             else->PermissionStage.COMPLETE
         })
     }

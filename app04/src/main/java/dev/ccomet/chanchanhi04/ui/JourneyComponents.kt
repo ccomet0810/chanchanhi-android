@@ -75,12 +75,12 @@ private object ScenarioColors{
                 Surface(shape=MaterialTheme.shapes.large,color=Color.White){Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("최근 사진",style=MaterialTheme.typography.titleMedium);Text("전송",color=MaterialTheme.colorScheme.onSurfaceVariant)}
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp),verticalAlignment=Alignment.CenterVertically){
-                        Surface(shape=MaterialTheme.shapes.large,color=ScenarioColors.Tile){Box(Modifier.size(88.dp),contentAlignment=Alignment.Center){AppGlyph(Glyph.CAMERA,Modifier.size(40.dp),Color.White)}}
+                        Surface(shape=MaterialTheme.shapes.large,color=ScenarioColors.Tile){Box(Modifier.size(88.dp),contentAlignment=Alignment.Center){AppGlyph(Glyph.CAMERA,Modifier.size(Foundation.EmphasisIconDp.dp),Color.White)}}
                         Column(horizontalAlignment=Alignment.CenterHorizontally){AppGlyph(Glyph.NEXT,color=MaterialTheme.colorScheme.onSurface);Text("전체보기",style=MaterialTheme.typography.bodyMedium)}
                     }
                     Text("사진 접근 권한이 없습니다. 설정에서 다시 권한을 허용해주세요.",style=MaterialTheme.typography.bodyMedium)
                     Text("권한 설정",color=ScenarioColors.Link,style=MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){AppGlyph(Glyph.PHOTOS);Text("사진")}
+                    Row(horizontalArrangement=Arrangement.spacedBy(Foundation.IconGapDp.dp)){AppGlyph(Glyph.PHOTOS);Text("사진")}
                 }}
             }
             Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.25f)))

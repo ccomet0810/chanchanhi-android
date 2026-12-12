@@ -3,10 +3,13 @@ package dev.ccomet.chanchanhi04.platform
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.LottieDrawable
@@ -15,34 +18,43 @@ import dev.ccomet.chanchanhi04.agent.*
 import dev.ccomet.chanchanhi04.ui.Foundation
 import kotlinx.coroutines.*
 
-/** Entirely pass-through. No animator callback may advance an agent or acknowledge a user action. */
+/** Displays the scrim and gesture independently of the controls and the agent's progress. */
 internal class GestureFocusView @JvmOverloads constructor(context:Context,private val changed:()->Unit={}):View(context){
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var load:Job?=null
     private val drawable=LottieDrawable().apply{callback=this@GestureFocusView;repeatCount=LottieDrawable.INFINITE;speed=Foundation.GestureSpeed}
-    private val density=resources.displayMetrics.density
-    private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE;strokeWidth=3*density}
+    private val density get()=resources.displayMetrics.density
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE}
     private val origin=IntArray(2)
     private val rectangle=RectF()
+    private val cutout=Path()
     private var bounds:NodeBounds?=null
     private var cue:GestureCue?=null
     private var signature=""
+    private var outlineDrawMs:Long?=null
     private var callId:String?=null
     private var dismissed=false
     private var ready=false
     private var failed=false
     private var outline=true
+    private var thinking=false
+    private var drawEffects=true
+    private var scrimAlpha=0
+    private var scrimTarget=0
+    private var scrimAnimator:ValueAnimator?=null
     private var exclusion:NodeBounds?=null
+    private var keyboard:Rect?=null
     init{importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS;isClickable=false;isFocusable=false}
     fun target(value:AgentState){
         val call=value.pending;val screen=value.screen
         if(callId!=call?.callId){callId=call?.callId;dismissed=false}
-        bounds=value.target
-        val next=if(value.phase==Phase.GUIDING&&screen!=null)GestureMapping.resolve(call?.action,value.target,screen.width,screen.height,call?.gesturePath)else null
+        thinking=value.phase==Phase.THINKING
+        bounds=if(value.phase==Phase.GUIDING&&screen!=null)GestureMapping.visibleBounds(value.target,screen.width,screen.height)else null
+        val next=if(value.phase==Phase.GUIDING&&screen!=null)GestureMapping.resolve(call?.action,bounds,screen.width,screen.height,call?.gesturePath)else null
         cue=next;outline=next?.outline?:true
-        val key="${callId}:${value.target}:$next:${screen?.width}:${screen?.height}"
+        val key="${callId}:${value.target}:$next:${screen?.width}:${screen?.height}:$density"
         if(signature!=key){
-            signature=key;load?.cancel();drawable.cancelAnimation();drawable.clearComposition();ready=false;failed=false
+            signature=key;outlineDrawMs=null;load?.cancel();drawable.cancelAnimation();drawable.clearComposition();ready=false;failed=false
             if(next!=null&&screen!=null)load=scope.launch{
                 val result=withContext(Dispatchers.Default){runCatching{
                     val source=context.assets.open("gestures/${next.asset}.json").bufferedReader().use{it.readText()}
@@ -50,17 +62,53 @@ internal class GestureFocusView @JvmOverloads constructor(context:Context,privat
                     LottieCompositionFactory.fromJsonStringSync(json,null).let{it.value?:throw(it.exception?:IllegalArgumentException("Invalid gesture asset"))}
                 }}
                 if(signature!=key)return@launch
-                result.onSuccess{drawable.setComposition(it);ready=true;updatePlayback()}.onFailure{failed=true}
+                result.onSuccess{
+                    drawable.setComposition(it)
+                    // The composition uses screen pixels. The overlay may be shorter than the display.
+                    drawable.setBounds(0,0,screen.width,screen.height)
+                    ready=true;updatePlayback()
+                }.onFailure{failed=true}
                 invalidate();changed()
             }
         }
-        updatePlayback();invalidate()
+        updateScrim();updatePlayback();invalidate()
+    }
+    private val highlightedBounds get()=bounds?.takeIf{outline}
+    private fun updateScrim(){
+        val alpha=when{
+            thinking->Foundation.ThinkingScrimAlpha
+            highlightedBounds!=null->Foundation.FocusScrimAlpha
+            else->0
+        }
+        if(alpha==scrimTarget)return
+        scrimTarget=alpha
+        scrimAnimator?.cancel()
+        if(!drawEffects||!isShown||!ValueAnimator.areAnimatorsEnabled()){
+            scrimAlpha=alpha;invalidate();return
+        }
+        scrimAnimator=ValueAnimator.ofInt(scrimAlpha,alpha).apply{
+            duration=Foundation.GuideTransitionMs
+            addUpdateListener{scrimAlpha=it.animatedValue as Int;invalidate()}
+            start()
+        }
     }
     fun dismiss(){if(dismissed)return;dismissed=true;drawable.cancelAnimation();invalidate();changed()}
-    fun exclusion(value:NodeBounds?){exclusion=value;invalidate()}
+    fun exclusion(value:NodeBounds?){if(exclusion!=value){exclusion=value;invalidate()}}
+    fun editingKeyboard(value:Rect?){
+        if(keyboard==value)return
+        keyboard=value
+        updatePlayback();invalidate()
+    }
+    fun showEffects(value:Boolean){
+        if(drawEffects==value)return
+        drawEffects=value
+        if(!value){scrimAnimator?.cancel();scrimAlpha=scrimTarget}
+        updatePlayback();invalidate()
+    }
+    override fun onTouchEvent(event:MotionEvent):Boolean=thinking
     private fun updatePlayback(){
         if(!ready)return
-        if(!isShown||dismissed){drawable.pauseAnimation();return}
+        if(!isShown||!drawEffects||dismissed||keyboard!=null){drawable.pauseAnimation();return}
         if(!ValueAnimator.areAnimatorsEnabled()){drawable.pauseAnimation();drawable.progress=.42f}
         else if(!drawable.isAnimating)drawable.resumeAnimation()
     }
@@ -69,16 +117,42 @@ internal class GestureFocusView @JvmOverloads constructor(context:Context,privat
     override fun onDetachedFromWindow(){drawable.pauseAnimation();super.onDetachedFromWindow()}
     override fun verifyDrawable(who:Drawable)=who===drawable||super.verifyDrawable(who)
     override fun onDraw(canvas:Canvas){
-        super.onDraw(canvas);getLocationOnScreen(origin)
-        bounds?.takeIf{outline}?.let{b->
-            val rect=rectangle.apply{set(b.left-origin[0].toFloat(),b.top-origin[1].toFloat(),b.right-origin[0].toFloat(),b.bottom-origin[1].toFloat())}
-            rect.inset(2*density,2*density);paint.color=Foundation.Surface;paint.strokeWidth=Foundation.FocusStrokeDp*2*density;canvas.drawRoundRect(rect,Foundation.FocusRadiusDp*density,Foundation.FocusRadiusDp*density,paint)
-            paint.color=Foundation.Green;paint.strokeWidth=Foundation.FocusStrokeDp*density;canvas.drawRoundRect(rect,Foundation.FocusRadiusDp*density,Foundation.FocusRadiusDp*density,paint)
+        super.onDraw(canvas)
+        if(!drawEffects)return
+        getLocationOnScreen(origin)
+        val highlight=highlightedBounds
+        val radius=Foundation.FocusRadiusDp*density
+        if(highlight!=null){
+            rectangle.set((highlight.left-origin[0]).toFloat(),(highlight.top-origin[1]).toFloat(),
+                (highlight.right-origin[0]).toFloat(),(highlight.bottom-origin[1]).toFloat())
+            val padding=Foundation.FocusCutoutPaddingDp*density
+            rectangle.inset(-padding,-padding)
         }
-        if(!ready||dismissed)return
+        if(scrimAlpha>0){
+            val save=canvas.save()
+            if(highlight!=null){
+                cutout.rewind()
+                cutout.addRoundRect(rectangle,radius,radius,Path.Direction.CW)
+                canvas.clipOutPath(cutout)
+            }
+            keyboard?.let{canvas.clipOutRect(it.left-origin[0].toFloat(),it.top-origin[1].toFloat(),
+                it.right-origin[0].toFloat(),it.bottom-origin[1].toFloat())}
+            canvas.drawColor((scrimAlpha shl 24) or (Foundation.GuideScrim and 0xFFFFFF))
+            canvas.restoreToCount(save)
+        }
+        if(highlight!=null){
+            paint.color=Foundation.Surface
+            paint.strokeWidth=(Foundation.FocusStrokeDp+2*Foundation.FocusHaloDp)*density
+            canvas.drawRoundRect(rectangle,radius,radius,paint)
+            paint.color=Foundation.GuideHighlight;paint.strokeWidth=Foundation.FocusStrokeDp*density
+            canvas.drawRoundRect(rectangle,radius,radius,paint)
+            if(outlineDrawMs==null&&isShown)outlineDrawMs=SystemClock.elapsedRealtime()
+        }
+        if(!ready||dismissed||keyboard!=null)return
         val save=canvas.save();exclusion?.let{canvas.clipOutRect(it.left-origin[0].toFloat(),it.top-origin[1].toFloat(),it.right-origin[0].toFloat(),it.bottom-origin[1].toFloat())}
-        canvas.translate(-origin[0].toFloat(),-origin[1].toFloat());drawable.setBounds(0,0,width,height);drawable.draw(canvas);canvas.restoreToCount(save)
+        canvas.translate(-origin[0].toFloat(),-origin[1].toFloat());drawable.draw(canvas);canvas.restoreToCount(save)
     }
-    fun diagnostics():Map<String,Any?> = mapOf("asset" to cue?.asset,"ready" to ready,"running" to drawable.isAnimating,"dismissed" to dismissed,"failed" to failed,"reducedMotion" to !ValueAnimator.areAnimatorsEnabled())
-    fun release(){load?.cancel();scope.cancel();drawable.cancelAnimation();drawable.clearComposition();drawable.callback=null}
+    fun diagnostics():Map<String,Any?> = mapOf("asset" to cue?.asset,"ready" to ready,"running" to drawable.isAnimating,"dismissed" to dismissed,"failed" to failed,"reducedMotion" to !ValueAnimator.areAnimatorsEnabled(),"outlineDrawMs" to outlineDrawMs,
+        "target" to bounds?.let{listOf(it.left,it.top,it.right,it.bottom)},"window" to listOf(origin[0],origin[1],width,height),"typing" to (keyboard!=null))
+    fun release(){scrimAnimator?.cancel();load?.cancel();scope.cancel();drawable.cancelAnimation();drawable.clearComposition();drawable.callback=null}
 }

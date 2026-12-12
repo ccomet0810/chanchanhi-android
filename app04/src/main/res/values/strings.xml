@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">chanchanhi-test</string>
+    <string name="app_name">찬찬히</string>
     <string name="accessibility_name">! ✨ 찬찬히 화면 안내 ✨ !</string>
     <string name="accessibility_description">화면의 항목을 읽고 필요한 행동을 강조와 음성으로 안내합니다. 사용자가 직접 조작합니다. 화면 이미지는 이미지 확인을 허용한 경우에만 AI에 전달합니다.</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">

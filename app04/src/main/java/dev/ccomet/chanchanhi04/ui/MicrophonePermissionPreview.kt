@@ -11,12 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +35,7 @@ internal object MicrophonePreviewStyle {
 }
 
 /** A silent illustration of the native prompt. Playback never requests or grants a permission. */
-@Composable fun MicrophonePermissionPreview(modifier:Modifier=Modifier){
+@Composable fun MicrophonePermissionPreview(modifier:Modifier=Modifier,showCaption:Boolean=true){
     val context=LocalContext.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val reduced=!ValueAnimator.areAnimatorsEnabled()||context.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
@@ -53,7 +49,7 @@ internal object MicrophonePreviewStyle {
         playing=false
     }
     SimulationPlayerLayout(modifier,scene={MicrophonePermissionPhone(elapsed.toFloat()/MicrophonePreviewStyle.DurationMs,it,!reduced)},
-        caption=MicrophonePreviewStyle.Instruction,controls={
+        caption=MicrophonePreviewStyle.Instruction.takeIf{showCaption},controls={
             SimulationTransport(playing,elapsed>=MicrophonePreviewStyle.DurationMs,false,false,{},{},{
                 if(elapsed>=MicrophonePreviewStyle.DurationMs){elapsed=0;playing=true}else playing=!playing
             })
@@ -89,12 +85,12 @@ internal object MicrophonePreviewStyle {
             Text("찬찬히",fontSize=26.sp,fontWeight=FontWeight.Bold,color=Color(Foundation.Ink))
             Spacer(Modifier.height(28.dp))
             Text("마이크를 허용해주세요",fontSize=24.sp,color=Color(Foundation.Ink))
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){AppGlyph(Glyph.MIC,Modifier.size(56.dp))}
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){AppGlyph(Glyph.MIC,Modifier.size(Foundation.HeroIconDp.dp))}
         }
         Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.18f)))
         Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp),shape=RoundedCornerShape(26.dp),color=Color(0xFFFAFBFF)){
             Column(Modifier.fillMaxWidth().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                AppGlyph(Glyph.MIC,Modifier.size(32.dp),color=SamsungPreviewStyle.Blue)
+                AppGlyph(Glyph.MIC,Modifier.size(Foundation.EmphasisIconDp.dp),color=SamsungPreviewStyle.Blue)
                 Spacer(Modifier.height(16.dp))
                 Text("찬찬히에서 오디오를 녹음하도록\n허용하시겠습니까?",fontSize=18.sp,lineHeight=26.sp,textAlign=TextAlign.Center,color=SamsungPreviewStyle.Ink)
                 Spacer(Modifier.height(24.dp))
@@ -109,7 +105,7 @@ internal object MicrophonePreviewStyle {
         }
         target?.takeIf{it.width>0&&it.height>0}?.let{r->
             Canvas(Modifier.matchParentSize()){
-                drawRoundRect(Color(Foundation.Green),Offset(r.left,r.top),Size(r.width,r.height),CornerRadius(10.dp.toPx()),style=Stroke(2.dp.toPx()))
+                drawGuideFocus(r)
             }
             if(motion&&progress in .16f.. .78f)SetupTapHand(r,size,((progress-.16f)/.62f).coerceIn(0f,1f),oneShot=true)
         }

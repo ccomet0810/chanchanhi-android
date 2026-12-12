@@ -38,8 +38,7 @@ object ScreenPrivacyPolicy {
 
     /** 대화 앱의 말풍선·미리보기 본문. 안내에는 위치와 역할만 필요하므로 본문은 길이만 남긴다. */
     fun isMessageContent(packageName: String, element: Element): Boolean {
-        if (element.editable || element.clickable && element.label.length < 25) return false
-        if (!isMessagingApp(packageName)) return false
+        if (element.editable || !isMessagingApp(packageName)) return false
         val resource = resourceName(element)
         if (resource != null && bodyResource.containsMatchIn(resource)) return true
         // 리소스 ID가 없는 대화 앱의 긴 글은 본문으로 본다(버튼·탭 이름은 대개 짧다).

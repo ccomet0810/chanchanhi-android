@@ -57,6 +57,9 @@ class StudyRepository(context:Context,private val notifyStored:(()->Unit)?=null)
         val s=mutable.value;val images=records&&captures
         if(s.recordsConsent!=records||s.captureConsent!=images)submit("consent_revised",JSONObject().put("records",records).put("captures",images).put("previousRecords",s.recordsConsent).put("previousCaptures",s.captureConsent))
     }
+    fun setFollowUpConsent(enabled:Boolean)=synchronized(lock){
+        if(mutable.value.followUpConsent!=enabled)submit("followup_consent",JSONObject().put("enabled",enabled))
+    }
     /** Add a preset to a waiting legacy run too; never replace an assigned or started mission. */
     fun ensureDefaultMission()=synchronized(lock){
         val s=mutable.value
@@ -78,8 +81,14 @@ class StudyRepository(context:Context,private val notifyStored:(()->Unit)?=null)
     }
     fun linkSession(sessionId:String,goal:String,internalCapabilitySubgoal:Boolean=false):Map<String,Any?>?=synchronized(lock){
         val s=mutable.value
-        if(s.phase!=StudyPhase.TASK||!(rules.canGuide(s,goal)||internalCapabilitySubgoal&&rules.presetFor(s)?.optString("scene")=="assistant-setup"))return@synchronized null
-        submit("guidance_linked",JSONObject().put("missionId",rules.missionFor(s).getString("id")).put("sessionId",sessionId))
+        val data=JSONObject().put("sessionId",sessionId)
+        when {
+            s.phase==StudyPhase.TASK&&(rules.canGuide(s,goal)||internalCapabilitySubgoal&&rules.presetFor(s)?.optString("scene")=="assistant-setup")->
+                submit("guidance_linked",data.put("missionId",rules.missionFor(s).getString("id")))
+            s.phase==StudyPhase.COMPLETE&&s.recordsConsent&&s.followUpConsent&&ResearchConnection(app).enabled->
+                submit("followup_guidance_linked",data)
+            else->return@synchronized null
+        }
         rules.association(mutable.value)
     }
     fun nextParticipant()=synchronized(lock){

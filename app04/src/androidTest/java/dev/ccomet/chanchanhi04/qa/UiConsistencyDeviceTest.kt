@@ -343,10 +343,14 @@ class UiConsistencyDeviceTest{
                 {writing.value=false},{},{writing.value=true},{},{},{},{},{})}}}}
             await("Home missing"){has("무엇을 도와드릴까요?")};capture("home.png")
             assertFalse(has("AI 안내를 사용할 수 있어요."))
-            assertTrue(bounds("글로 입력하기").top>context.resources.displayMetrics.heightPixels*.6)
+            val config=context.resources.configuration
+            if(config.fontScale<1.4f&&config.screenWidthDp>=340&&config.screenHeightDp>=500){
+                assertTrue(bounds("글로 입력하기").top>context.resources.displayMetrics.heightPixels*.6)
+            }
             click("글로 입력하기");await("Keyboard missing"){imeBounds()!=null}
             val ime=imeBounds()!!
             await("Submit overlaps the keyboard"){bounds("안내 시작").bottom<=ime.top}
+            await("Text input must stay visible alongside the keyboard"){nodes().any{it.isEditable&&it.isVisibleToUser}}
             val input=nodes().first{it.isEditable&&it.isVisibleToUser};val r=Rect().also{input.getBoundsInScreen(it)}
             assertTrue(r.bottom<=ime.top)
             File(context.getExternalFilesDir(null),"ui-consistency-checks/home-ime.json").writeText("{\"imeTop\":${ime.top},\"submitBottom\":${bounds("안내 시작").bottom},\"inputBottom\":${r.bottom}}")

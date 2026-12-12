@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import dev.ccomet.chanchanhi04.setup.SetupRequirement
 import dev.ccomet.chanchanhi04.setup.SetupPermissions
 import dev.ccomet.chanchanhi04.setup.AppEntryPolicy
+import dev.ccomet.chanchanhi04.setup.CapabilityGuideContext
+import dev.ccomet.chanchanhi04.setup.CapabilityTaskContext
 import dev.ccomet.chanchanhi04.setup.SetupCoordinator
 import dev.ccomet.chanchanhi04.setup.SetupPort
 import dev.ccomet.chanchanhi04.setup.SetupPhase
@@ -49,7 +51,7 @@ object AppRuntime {
     private val voiceOwners=mutableSetOf<Any>()
     var setupRequirement:SetupRequirement?=null;private set
     lateinit var setup:SetupCoordinator;private set
-    private var capabilityContext:dev.ccomet.chanchanhi04.setup.CapabilityGuideContext?=null
+    private var capabilityContext:CapabilityGuideContext?=null
     private var capabilityProtectedWait=false
     private var capabilityMonitor:kotlinx.coroutines.Job?=null
     val initialized get() = ::context.isInitialized
@@ -82,17 +84,17 @@ object AppRuntime {
         context = value.applicationContext as Application
         study=dev.ccomet.chanchanhi04.study.StudyRepository(context)
         study.ensureDefaultMission()
-        log = SessionLog(context,study){goal->isStudySetupTask()&&capabilityContext?.goal==goal}; model = V04Model(context,log::boundEvent)
+        log = SessionLog(context,study){goal->isStudySetupTask()&&capabilityContext?.goal==goal}; model = V04Model(context,traceFactory=log::boundEvent)
         model.preparePrivacy()
         dev.ccomet.chanchanhi04.research.ResearchConnection(context).retry()
         device = object : DevicePort {
             override suspend fun observe() = requireService().observe()
             override suspend fun capture() = requireService().capture()
             override fun observationRecovery(failure:ObservationUnavailable,lastScreen:Observation?):String?{
-                if(capabilityContext==null)return null
+                val active=capabilityContext ?: return "현재 화면의 버튼을 확인할 수 없어요. 휴대폰에 열린 안내나 권한 창을 확인한 뒤 ‘화면 다시 확인’을 눌러주세요."
                 capabilityProtectedWait=true
                 log.event("protected_capability_wait",mapOf("coordinatesShown" to false,"reason" to failure.reason))
-                return dev.ccomet.chanchanhi04.setup.CapabilityTaskContext.unavailableMessage()
+                return CapabilityTaskContext.unavailableMessage(active,SetupPermissions.read(context))
             }
             override fun installedApps(): List<AppEntry> {
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -181,27 +183,45 @@ object AppRuntime {
     }
     private fun runCapabilityGuide(requirement:SetupRequirement?,actualGoal:String,verifyInvocation:Boolean){
         val pm=context.packageManager
-        capabilityContext=dev.ccomet.chanchanhi04.setup.CapabilityGuideContext(actualGoal,pm.getApplicationLabel(context.applicationInfo).toString(),context.packageName,verifyInvocation)
+        val active=CapabilityGuideContext(actualGoal,pm.getApplicationLabel(context.applicationInfo).toString(),context.packageName,verifyInvocation)
+        capabilityContext=active
+        capabilityProtectedWait=false
         setupRequirement=if(verifyInvocation)null else requirement
         guidanceSuppressed=false;service?.suppressGuidance(false)
         loop.start(actualGoal)
         val session=loop.state.value.sessionId
         capabilityMonitor?.cancel();capabilityMonitor=scope.launch{
-            capabilityProtectedWait=false
             var previous=SetupPermissions.read(context)
-            while(capabilityContext?.goal==actualGoal&&loop.state.value.sessionId==session){
+            while(capabilityContext===active&&loop.state.value.sessionId==session){
                 val state=loop.state.value
                 if(state.phase in setOf(Phase.STOPPED,Phase.COMPLETE)){capabilityContext=null;return@launch}
                 val actual=SetupPermissions.read(context)
                 if(!verifyInvocation&&(state.phase!=Phase.PAUSED||capabilityProtectedWait)&&actual.screen&&actual.assistant){
                     loop.completeVerified(session,"설정을 마쳤어요.");capabilityContext=null;return@launch
                 }
-                if(actual!=previous)loop.recheckVerifiedState(session)
+                if(verifyInvocation&&capabilityProtectedWait&&state.phase==Phase.PAUSED&&actual.assistant!=previous.assistant){
+                    loop.pause(CapabilityTaskContext.unavailableMessage(active,actual))
+                    loop.repeat()
+                }else if(actual!=previous)loop.recheckVerifiedState(session)
                 if(state.phase==Phase.THINKING)capabilityProtectedWait=false
                 previous=actual
                 delay(300)
             }
         }
+    }
+    internal fun canOpenAssistantRecoverySettings(state:AgentState):Boolean=
+        state.phase==Phase.PAUSED&&capabilityProtectedWait&&capabilityContext?.goal==state.goal&&!SetupPermissions.read(context).assistant
+
+    internal fun openAssistantRecoverySettings(){
+        val active=capabilityContext ?: return
+        if(!canOpenAssistantRecoverySettings(loop.state.value))return
+        val message=if(SetupPermissions.open(context,SetupRequirement.ASSISTANT)){
+            CapabilityTaskContext.selectAssistant(active.appLabel)
+        }else{
+            "설정 앱에서 ‘기본 앱’을 찾아주세요. ${CapabilityTaskContext.selectAssistant(active.appLabel)}"
+        }
+        loop.pause(message)
+        loop.repeat()
     }
     fun start(goal: String) {
         if(!canGuide(goal)){openStudy();return}

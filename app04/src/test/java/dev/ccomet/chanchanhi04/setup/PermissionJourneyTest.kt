@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PermissionJourneyTest {
+    @Test fun `a general user can start after screen connection without small window or microphone`() {
+        fun stage(connected:Boolean)=PermissionJourney.observe(false,false,true,connected,
+            MicrophonePermissionStatus.SETTINGS,microphoneRequired=false).stage
+        assertEquals(PermissionStage.ACCESSIBILITY,stage(false))
+        assertEquals(PermissionStage.COMPLETE,stage(true))
+    }
     private fun observe(pip:Boolean=true,screen:Boolean=true,connected:Boolean=true,mic:MicrophonePermissionStatus=MicrophonePermissionStatus.READY)=
         PermissionJourney.observe(true,pip,screen,connected,mic)
     @Test fun grantsChooseTheFirstMissingCapability(){

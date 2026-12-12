@@ -154,13 +154,14 @@ class ScreenSetupHelpDeviceTest{
             click("작은 창 허용하기")
             await("Native PiP permission missing"){node("권한 허용")!=null};click("권한 허용")
             await("Native PiP permission not granted"){ScreenSetupHelp.allowed(context)};shell("input keyevent 4")
-            helper=monitor.waitForActivityWithTimeout(12000)as? ScreenSetupHelpActivity
-            await("Second step must preserve onboarding with a real PiP"){node("권한 설정 2/3")!=null&&pipBounds()!=null}
-            assertNotNull(helper);await("PiP must draw the actual four instructions"){checklistReady()};stablePipBounds();Thread.sleep(700)
+            await("Second step must show the start action before PiP"){node("권한 설정 2/3")!=null&&node("설정 시작하기")!=null}
+            assertNull(pipBounds());assertEquals(0,monitor.hits)
             assertOnboarding();assertEquals(header,stableBounds("찬찬히"));assertNull(node("잘하셨어요!"))
-            capture("unified-accessibility.png");movePipUp()
-            click(if(node("설정 시작하기")!=null)"설정 시작하기"else"설정 이어가기")
-            await("Accessibility Settings missing"){node("설치된 앱")!=null}
+            capture("unified-accessibility.png");click("설정 시작하기")
+            helper=monitor.waitForActivityWithTimeout(12000)as? ScreenSetupHelpActivity
+            assertNotNull(helper)
+            await("The start action must open Settings and its PiP checklist"){node("설치된 앱")!=null&&pipBounds()!=null&&checklistReady()}
+            movePipUp()
             scrollTo("설치된 앱");click("설치된 앱")
             await("Own service name missing"){node(context.getString(R.string.accessibility_name))!=null};click(context.getString(R.string.accessibility_name))
             await("Service switch missing"){node("사용 안 함")!=null}
@@ -197,13 +198,9 @@ class ScreenSetupHelpDeviceTest{
             await("Native disable confirmation missing"){node("끄기")!=null};stableBounds("끄기");click("끄기")
             await("Native accessibility revocation not observed"){!SetupPermissions.read(context).screen&&AppRuntime.service==null}
             context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-            val previousHelper=helper
-            await("A fresh helper must be created after revocation"){
-                val candidate=monitor.lastActivity as? ScreenSetupHelpActivity
-                if(candidate!=null&&candidate!==previousHelper&&!candidate.isDestroyed){helper=candidate;true}else false
+            await("Revocation must return to step two with an exposed start action"){
+                node("권한 설정 2/3")!=null&&(node("설정 시작하기")!=null||node("설정 이어가기")!=null)&&pipBounds()==null
             }
-            await("Revocation must return to step two with a real PiP"){node("권한 설정 2/3")!=null&&pipBounds()!=null}
-            await("Restored PiP instructions missing"){checklistReady()};stablePipBounds();Thread.sleep(700)
             assertOnboarding();assertEquals(header,stableBounds("찬찬히"));assertNull(node("잘하셨어요!"))
             capture("unified-revoked-return.png")
             assertOnboarding();assertEquals(before.runId,AppRuntime.study.state.value.runId);assertEquals(before.phase,AppRuntime.study.state.value.phase)
@@ -241,9 +238,10 @@ class ScreenSetupHelpDeviceTest{
             AppRuntime.study.saveDraft("intro",org.json.JSONObject(oldDraft.toString()).put("_index",index))
             freshMain()
             await("Original onboarding page missing"){node("찬찬히")!=null&&node("앱 권한 설정하기")!=null&&node("설정")!=null&&(node("설정 시작하기")!=null||node("설정 이어가기")!=null)}
+            assertNull(pipBounds())
+            click(if(node("설정 시작하기")!=null)"설정 시작하기"else"설정 이어가기")
             helper=monitor.waitForActivityWithTimeout(12000)as? ScreenSetupHelpActivity
             assertNotNull(helper);await("Real PiP missing"){helper!!.isInPictureInPictureMode}
-            movePipUp();click(if(node("설정 시작하기")!=null)"설정 시작하기"else"설정 이어가기")
             await("Settings did not open"){helper!!.settingsStarted()&&nodes().any{it.packageName?.toString() in SetupPermissions.settingsPackages(context)&&it.isVisibleToUser}}
             context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             await("Incomplete return must preserve onboarding and its settings action"){
@@ -255,7 +253,7 @@ class ScreenSetupHelpDeviceTest{
             stableBounds("찬찬히");Thread.sleep(600);capture("incomplete-return-to-onboarding.png")
             click("이전")
             await("Previous must close the guide and return to the original introduction"){
-                !ScreenSetupHelp.active.value&&node("찬찬히 소개")!=null&&node("설정")!=null
+                !ScreenSetupHelp.active.value&&node("누를 곳을 알려드려요")!=null&&node("설정")!=null
             }
             assertEquals(index-1,AppRuntime.study.draft("intro").getInt("_index"))
         }finally{

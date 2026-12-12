@@ -28,8 +28,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.ccomet.chanchanhi04.MainActivity
 import dev.ccomet.chanchanhi04.platform.AppRuntime
 import dev.ccomet.chanchanhi04.setup.SetupPermissions
+import dev.ccomet.chanchanhi04.setup.PermissionJourney
+import dev.ccomet.chanchanhi04.setup.PermissionStage
+import dev.ccomet.chanchanhi04.setup.MicrophonePermissionStatus
+import dev.ccomet.chanchanhi04.setup.ScreenSetupPresentation
+import dev.ccomet.chanchanhi04.setup.SettingsDestination
+import dev.ccomet.chanchanhi04.setup.SetupRequirement
 import dev.ccomet.chanchanhi04.ui.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -64,6 +71,53 @@ class IntroductionSimulationTest{
         try{block(host!!)}finally{scenario.onActivity{it.setContent{}};scenario.close()}
     }
     private fun onHost(host:MainActivity,block:(MainActivity)->Unit)=i.runOnMainSync{block(host)}
+    @Test fun screenOnlySetupExposesHelpAndPrimaryActionsWithoutSwiping(){
+        prepare()
+        val connected=mutableStateOf(false)
+        val opened=AtomicBoolean()
+        val help=AtomicBoolean()
+        val started=AtomicBoolean()
+        withHost{activity->
+            onHost(activity){host->host.setContent{ChanchanhiTheme{Surface{
+                PermissionsOnboardingPage(
+                    journey=PermissionJourney(if(connected.value)PermissionStage.COMPLETE else PermissionStage.ACCESSIBILITY),
+                    screenGranted=connected.value,screenConnected=connected.value,microphone=MicrophonePermissionStatus.SETTINGS,
+                    screenUi=ScreenSetupPresentation("설정"),onSettings={},onScreenSetup={
+                        opened.set(SetupPermissions.openDestination(host,SetupRequirement.SCREEN)!=SettingsDestination.UNAVAILABLE)
+                    },onRequestMicrophone={},onMicrophoneSettings={},
+                    onComplete={started.set(true)},onPrevious={},notice=if(connected.value)"" else List(5){"설정에서 연결을 확인하고 돌아오세요."}.joinToString("\n"),
+                    screenOnly=true,onHelp={help.set(true)}
+                )
+            }}}}
+            fun visible(label:String)=nodes().any{it.text?.toString()==label&&it.isVisibleToUser}
+            fun moreLabel()=listOf("더 보기","아래 내용 더 보기").firstOrNull(::visible)
+            await("The primary setup action must be visible"){visible("접근성 설정 열기")}
+            if(context.resources.configuration.fontScale>=1.8f){
+                await("Large-text setup must expose an explicit paging button"){moreLabel()!=null}
+            }
+            capture("large-screen-setup-start.png")
+            val lastInstruction="찬찬히 화면 안내를 켠 뒤 이 앱으로 돌아오세요."
+            repeat(16){
+                if(visible(lastInstruction))return@repeat
+                tap(moreLabel()?:return@repeat)
+                Thread.sleep(300)
+            }
+            capture("large-screen-setup-paged.png")
+            assertTrue("Paging must reach the last instruction. Visible text: ${nodes().filter{it.isVisibleToUser}.mapNotNull{it.text}}",visible(lastInstruction))
+            click("설정이 안 돼요");await("Help action did not open"){help.get()}
+            click("접근성 설정 열기");await("Setup action did not open"){opened.get()}
+            await("Public system Settings must open"){
+                automation.rootInActiveWindow?.packageName?.toString() in SetupPermissions.settingsPackages(context)
+            }
+            automation.executeShellCommand("input keyevent 4").use{ParcelFileDescriptor.AutoCloseInputStream(it).use{stream->stream.readBytes()}}
+            await("Returning from Settings must leave the setup action available"){visible("접근성 설정 열기")}
+            onHost(activity){connected.value=true}
+            await("Screen connection should unlock the start action"){visible("안내 시작하기")}
+            assertFalse(visible("마이크 허용하기"))
+            click("안내 시작하기");await("Start action did not run"){started.get()}
+            capture("large-screen-setup-complete.png")
+        }
+    }
     @Test fun scenesUseRealComponentsAndCannotRunDeviceActions(){
         prepare()
         val frame=mutableStateOf(IntroFrame(IntroStep.INVOKE,0f))

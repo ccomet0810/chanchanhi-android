@@ -69,12 +69,12 @@ class StudyFlowTest {
             if(AppRuntime.service==null){try{shell("settings put secure enabled_accessibility_services "+original.split(':').filter{it!=component}.joinToString(":").ifEmpty{"null"});Thread.sleep(500)}finally{shell("settings put secure enabled_accessibility_services $original")}}
             await("Screen service did not rebind"){AppRuntime.service!=null}
             i.context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-            await("Onboarding missing"){visible("휴대폰 사용 안내, 찬찬히")}
+            await("Onboarding missing"){visible("누를 곳을 알려드려요")}
             fun capture(name:String){i.waitForIdleSync();Thread.sleep(900);val out=java.io.File(context.getExternalFilesDir(null),"onboarding-checks").apply{mkdirs()};automation.takeScreenshot()?.let{b->java.io.File(out,name).outputStream().use{b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)};b.recycle()}}
             capture("introduction.png")
             assertFalse(AppRuntime.voiceAllowed());val count=AppRuntime.log.rows.value.size
             ui{AppRuntime.start("설문을 건너뛰려는 공개 시험 요청")};Thread.sleep(200);assertEquals(count,AppRuntime.log.rows.value.size)
-            click("다음");await("Setup page missing"){visible("사용 준비")};capture("setup.png")
+            click("사용 준비하기");await("Setup page missing"){visible("권한 설정 3/3")};capture("setup.png")
             check(dev.ccomet.chanchanhi04.setup.SetupPermissions.read(context).complete){"Owner must complete the three real capabilities; the fixture must not bypass setup"}
             click("다음")
             await("Consent missing"){visible("수집 내용 확인")}
@@ -113,7 +113,7 @@ class StudyFlowTest {
             // Keep the public Activity directly behind the study screen, never a private app.
             i.context.startActivity(Intent(i.context,PublicFixtureActivity::class.java).putExtra("dynamic",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK));Thread.sleep(250)
             i.context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-            await("Mission launch missing"){visible("찬찬히로 미션 시작")};click("찬찬히로 미션 시작")
+            await("Mission launch missing"){visible("안내 시작하기")};click("안내 시작하기")
             await("Public guide missing"){AppRuntime.loop.state.value.phase==Phase.GUIDING};stage("guidance")
             click("다음\n단계")
             await("AI evidence completion missing"){AppRuntime.loop.state.value.phase==Phase.COMPLETE}

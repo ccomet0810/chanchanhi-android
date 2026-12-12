@@ -2,34 +2,68 @@ package com.example.aplassistmvp0.guide
 
 import android.content.Context
 import dev.ccomet.chanchanhi04.agent.*
+import dev.ccomet.chanchanhi04.privacy.LocalPrivacyShield
+import dev.ccomet.chanchanhi04.privacy.PrivacyGateway
+import dev.ccomet.chanchanhi04.privacy.ScreenPrivacyPolicy
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class V04Model(context: Context,private val traceFactory:()->((String,Any?)->Unit) = {{_,_->}}) : AgentModel {
+internal class V04Model(
+    context: Context,
+    private val hybrid: Boolean = dev.ccomet.chanchanhi04.BuildConfig.HYBRID_GUIDANCE,
+    private val traceFactory:()->((String,Any?)->Unit) = {{_,_->}},
+) : AgentModel {
     private val app = context.applicationContext as android.app.Application
     private val store = BridgeConnectionStore(app)
     private val bridge = SubscriptionBridgeClient(store)
-    private val privacy = dev.ccomet.chanchanhi04.privacy.LocalPrivacyShield()
-    fun preparePrivacy() = privacy.prepare()
+    private val privacy = LocalPrivacyShield()
     private val compact = dev.ccomet.chanchanhi04.BuildConfig.COMPACT_GUIDANCE
+    private val paid = dev.ccomet.chanchanhi04.BuildConfig.PAID_GUIDANCE && !hybrid
+    private val guidanceModel = if (paid) PAID_MODEL else MODEL
     private val formatName get() = if(compact) "guidance_turn_v04_motion" else "guidance_turn_v04"
     private val schema by lazy { app.assets.open(if(compact) "guidance-turn-motion.schema.json" else "guidance-turn.schema.json").bufferedReader().use { JSONObject(it.readText()) } }
+    fun preparePrivacy() = privacy.prepare()
+
     override suspend fun next(request: AgentRequest): ToolCall {
       val trace=traceFactory()
       return withContext(Dispatchers.IO) {
+        val vault = privacy.vaultFor(request)
+        val shielded = privacy.protect(request, vault, trace)
         val config = dev.ccomet.chanchanhi04.setup.AutomaticAiConnection.ensure(app)
+        if (hybrid && request.image == null && !ScreenPrivacyPolicy.isSensitiveApp(request.screen.packageName)) {
+            val choice = DecisionTapGuide.prepare(shielded)
+            if (choice != null) {
+                PrivacyGateway.assertClean(choice.bytes.toString(Charsets.UTF_8))
+                val began = android.os.SystemClock.elapsedRealtime()
+                val response = try {
+                    withTimeoutOrNull(4_000) { bridge.execute(config, choice.bytes, subscription=false, timeoutMs=4_000) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IllegalStateException) {
+                    null
+                }
+                val call = response?.let {
+                    DecisionTapGuide.guide(shielded,choice,it) { label -> "‘$label’을 눌러주세요." }
+                }
+                trace("decision_tap",mapOf("result" to if(call!=null)"selected" else "fallback",
+                    "elapsedMs" to android.os.SystemClock.elapsedRealtime()-began,
+                    "serverTiming" to response?.optJSONObject("apl")))
+                if (call != null) return@withContext privacy.restore(call, vault)
+            } else {
+                trace("decision_tap",mapOf("result" to "ineligible"))
+            }
+        }
         val building=android.os.SystemClock.elapsedRealtime()
         val capabilities=dev.ccomet.chanchanhi04.setup.SetupPermissions.read(app)
         val environment="\n제품이 확인한 현재 찬찬히 상태: 앱 이름=${app.getString(dev.ccomet.chanchanhi04.R.string.app_name)}, package=${app.packageName}, 화면 안내=${capabilities.screen}, 마이크=${capabilities.microphone}, 기본 디지털 도우미=${capabilities.assistant}. 이미 허용된 설정은 끄거나 다시 선택시키지 않는다."
-        // 온라인으로 나가기 전에 휴대폰에서 개인정보를 가린다(원본 request는 화면 근거 비교에 그대로 쓴다).
-        val vault=privacy.vaultFor(request)
-        val shielded=privacy.protect(request,vault,trace)
-        val packet=ModelPackets.build(shielded,schema,(if(compact) COMPACT_INSTRUCTIONS else INSTRUCTIONS)+environment,MODEL,formatName)
-        dev.ccomet.chanchanhi04.privacy.PrivacyGateway.assertClean(packet.context.toString())
+        val packet=ModelPackets.build(shielded,schema,(if(compact) COMPACT_INSTRUCTIONS else INSTRUCTIONS)+environment,guidanceModel,formatName)
+        PrivacyGateway.assertClean(packet.context.toString())
         trace("model_request",packet.context)
-        trace("model_transport",mapOf("payloadBytes" to packet.bytes.size,"hasImage" to (request.image!=null),
+        trace("model_transport",mapOf("payloadBytes" to packet.bytes.size,"hasImage" to (shielded.image!=null),
             "packetBuildMs" to (android.os.SystemClock.elapsedRealtime()-building),"packetBuildPasses" to packet.buildPasses,"format" to formatName))
         val began=android.os.SystemClock.elapsedRealtime()
         val response = try { bridge.execute(config, packet.bytes) }
@@ -38,6 +72,7 @@ internal class V04Model(context: Context,private val traceFactory:()->((String,A
             if(rejected.code in setOf("invalid_model_result","invalid_guidance_v04_result","guidance_v04_metadata","guidance_v04_content","guidance_v04_json")) throw ModelOutputFailure(rejected.code!!)
             throw rejected
         }
+        if (paid) check(response.optString("billingMode") == "paid_api") { "유료 AI 응답을 확인하지 못했어요." }
         trace("model_response",JSONObject().put("elapsedMs",android.os.SystemClock.elapsedRealtime()-began)
             .put("model",response.optString("model")).put("usage",response.optJSONObject("usage"))
             .put("serverTiming",response.optJSONObject("apl"))
@@ -50,8 +85,7 @@ internal class V04Model(context: Context,private val traceFactory:()->((String,A
         val decoded=try {AgentJson.call(JSONObject(parts.single().getString("text")))}
             catch(_:IllegalArgumentException){throw ModelOutputFailure("invalid_tool_shape")}
             catch(_:org.json.JSONException){throw ModelOutputFailure("invalid_tool_shape")}
-        // AI는 토큰([이름1] 등)만 봤다. 사용자에게 보여주고 읽어주기 전에 휴대폰에서만 원문으로 되돌린다.
-        privacy.restore(decoded,vault).also { call ->
+        privacy.restore(decoded, vault).also { call ->
             if(call.nodeId != null && call.nodeId !in packet.visibleNodeIds ||
                 call.evidenceNodeIds.any { id -> id !in packet.visibleNodeIds }) throw ModelOutputFailure("unobserved_node_reference")
             // A clipped request cannot establish a complete observation in the execution layer.
@@ -60,12 +94,13 @@ internal class V04Model(context: Context,private val traceFactory:()->((String,A
     }
     }
     suspend fun check(): String = withContext(Dispatchers.IO) {
-        val status = bridge.status(dev.ccomet.chanchanhi04.setup.AutomaticAiConnection.ensure(app), MODEL)
+        val status = bridge.status(dev.ccomet.chanchanhi04.setup.AutomaticAiConnection.ensure(app), guidanceModel, paidGuidance=paid)
         check(status.ready) { status.message }
-        "Terra 6.1 low 연결됨"
+        if (paid) "GPT-6.2 Sol API 연결됨" else "Terra 6.1 low 연결됨"
     }
     companion object {
         const val MODEL = "gpt-6.1-terra"
+        const val PAID_MODEL = "gpt-6.2-sol"
         val INSTRUCTIONS = """
             찬찬히 0.4의 Android 화면 안내 에이전트다. 휴대폰 사용이 미숙한 사람이 목표를 이루도록 안내한다.
             반드시 지정된 스키마와 일치하는 JSON 객체 하나만 출력한다. 자연어 답변, 마크다운 코드 블록, JSON 앞뒤 설명은 출력하지 않는다.
@@ -82,8 +117,8 @@ internal class V04Model(context: Context,private val traceFactory:()->((String,A
             한 요소를 발견했다고 생각을 끝내지 않는다. 화면 전체의 관련 입력·선택·확정·결과를 함께 살펴 남은 일을 계획한다.
             사용자가 정하지 않은 시간·요일·옵션처럼 다음 행동을 결정하는 정보는 묻는다. 앱 입력란에 바로 입력하면 될 이름이나 본문을 재차 받아 반복시키지 않는다.
             guide는 현재 screen.snapshotId와 현재 nodeId, action, 간결한 instruction, 행동 뒤 확인할 expectedChange가 필요하다.
-            안내 문장은 행동부터 시작한다. '직접', '찾은 항목을 표시했어요', 브랜드 제목, 중복 설명은 생략한다.
-            입력은 '보낼 내용을 입력해주세요'처럼 안내하고 사용자의 입력 완료를 기다린다. 첫 글자나 hasInput=true는 작성 완료가 아니다.
+            안내는 지금 할 행동 하나를 짧은 한 문장으로 먼저 말한다. 강조 표시로 위치를 알 수 있으면 긴 화면 문구를 그대로 반복하지 않는다.
+            입력은 '받는 사람의 이름이나 번호를 입력해주세요'처럼 입력할 내용을 먼저 말하고 완료를 기다린다. 첫 글자나 hasInput=true는 작성 완료가 아니다.
             앱이 실제 버튼을 누르거나 개인정보를 입력하지 않는다. 사용자에게 안내하고 행동 후 새 관찰을 받는다.
             back/home/notifications/quick_settings는 nodeId=null인 시스템 행동 안내다. 스크롤은 해당 목록과 손가락 이동 방향을 안내한다.
             개인정보가 가려진 노드는 가려진 사실을 존중한다. 읽지 못한 내용·선택 결과를 지어내지 않는다.

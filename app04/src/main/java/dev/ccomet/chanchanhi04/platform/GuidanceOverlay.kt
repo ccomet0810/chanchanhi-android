@@ -1,13 +1,15 @@
 package dev.ccomet.chanchanhi04.platform
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.graphics.*
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import android.content.res.ColorStateList
-import android.provider.Settings
+import android.accessibilityservice.AccessibilityService
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.net.Uri
 import android.view.*
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.example.aplassistmvp0.accessibility.NodeBounds
@@ -17,17 +19,27 @@ import dev.ccomet.chanchanhi04.setup.VisualSetupAvoidance
 import dev.ccomet.chanchanhi04.ui.*
 import kotlin.math.abs
 
-/** Native accessibility windows; the highlight lets all touches pass to the actual app. */
+/** Native accessibility windows. Only the thinking backdrop intercepts touches outside controls. */
 class GuidanceOverlay(private val context: Context,private val measured:(Map<String,Any?>)->Unit = {}) {
+    private data class PanelAnchor(val top:Boolean,val offset:Int) {
+        fun viewTop(screenHeight:Int,panelHeight:Int)=if(top)offset else screenHeight-offset-panelHeight
+    }
     private val wm = context.getSystemService(WindowManager::class.java)
-    private val density = context.resources.displayMetrics.density
-    private fun dp(value: Int) = (value*density).toInt()
-    private var panel: ViewGroup? = null
+    private fun dp(value: Int) = (value*context.resources.displayMetrics.density).toInt()
+    private var panel: NativeGuidanceWindow? = null
     private var params: WindowManager.LayoutParams? = null
     private var focus: GestureFocusView? = null
+    private var focusParams:WindowManager.LayoutParams?=null
+    private var commands=emptyList<Pair<NativeActionButton,WindowManager.LayoutParams>>()
+    private var commandsAtBottom=false
+    private var compactTyping=false
+    private var typingCollapsed=false
+    private var editorKeyboardVisible=false
+    private var menu:View?=null
     private var key = ""
     private var atTop = false
-    private var preferredTop:Int?=null
+    private var preferredAnchor:PanelAnchor?=null
+    private var draggingPanel=false
     private var panelHeightLimit:Int?=null
     private var avoidanceLimited=false
     private var lastSafeArea:Pair<Int,Int>?=null
@@ -36,39 +48,56 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
     private var inputMode = false
     private var target: NodeBounds? = null
     private var state = AgentState()
-    private var builtCallId:String?=null
+    private var builtQuestion:Pair<String,String?>?=null
+    private val thinking get()=!inputMode&&state.phase==Phase.THINKING
+    private val highlightActive get()=state.phase==Phase.GUIDING&&(target!=null||
+        state.pending?.action in setOf(Action.NOTIFICATIONS,Action.QUICK_SETTINGS))
 
     fun render(value: AgentState) {
+        val previous=state
         state = value; inputMode = false
         if (value.phase in setOf(Phase.IDLE,Phase.STOPPED)) { close(); return }
-        val targetChanged=target!=value.target
-        target = value.target
-        val newKey = "${value.phase}:${value.pending?.callId}:${value.message}"
-        if (newKey != key) { key = newKey; build(value) }
+        val visibleTarget=value.screen?.let{GestureMapping.visibleBounds(value.target,it.width,it.height)}
+        val targetChanged=target!=visibleTarget
+        target=visibleTarget
+        val displayed=if(thinking)value.thinkingMessage()else value.message
+        val newKey = "${value.sessionId}:${value.phase}:${value.pending?.callId}:$displayed"
+        // Observations can change while the card and the highlighted geometry stay identical.
+        if(newKey==key&&!targetChanged&&previous.pending==value.pending&&
+            previous.screen?.width==value.screen?.width&&previous.screen?.height==value.screen?.height&&
+            previous.screen?.windowId==value.screen?.windowId)return
+        drawBackdrop(value)
+        positionCommands()
+        if (newKey != key) {
+            dismissMenu();key = newKey
+            val samePraise=previous.phase==Phase.THINKING&&previous.stepFeedback==StepFeedback.PRAISE&&value.phase==Phase.COMPLETE
+            build(value,animate=!samePraise)
+        }
         else if(targetChanged)restorePanelHeight()
-        drawTarget(value)
         avoidTarget()
         reportPosition()
     }
     fun showInput() {
         val running = AppRuntime.loop.state.value
         if (running.phase !in setOf(Phase.IDLE,Phase.STOPPED,Phase.COMPLETE)) { render(running); return }
-        inputMode = true; key = "input"; state = AgentState(); target=null;build(state)
+        inputMode = true; key = "input"; state = AgentState(); target=null
+        removeCommands()
+        drawBackdrop(state)
+        build(state)
     }
     private fun button(value:String,glyph:Glyph=Glyph.NEXT,primary:Boolean=false,action:()->Unit)=
         NativeActionButton(context,value,glyph,if(primary)ActionStyle.PRIMARY else ActionStyle.SECONDARY,action)
-    private fun controls(box:LinearLayout,first:NativeActionButton,second:NativeActionButton){box.addView(NativeActionGroup(context,first,second))}
-    private fun build(value: AgentState) {
+    private fun build(value: AgentState,recreateWindow:Boolean=false,animate:Boolean=true) {
         val previousGoal=if(inputMode)panel?.findViewWithTag<EditText>("guide-goal") else null
         val goalExpanded=(previousGoal?.parent as? View)?.visibility==View.VISIBLE
-        val previousAnswer=if(value.phase==Phase.QUESTION&&builtCallId==value.pending?.callId)panel?.findViewWithTag<EditText>("guide-answer")else null
+        val question=(value.sessionId to value.pending?.callId).takeIf{value.phase==Phase.QUESTION}
+        val previousAnswer=if(question!=null&&builtQuestion==question)panel?.findViewWithTag<EditText>("guide-answer")else null
         val answerExpanded=previousAnswer?.visibility==View.VISIBLE
         val answerFocused=previousAnswer?.hasFocus()==true
-        builtCallId=value.pending?.callId
-        removePanel();panelHeightLimit=null
+        builtQuestion=question
+        if(recreateWindow)removePanel()
         val box = nativeGuidancePanel(context)
-        
-        val header=NativeSheetHeader(context,{atTop=!atTop;snap()},::attachDrag)
+        var confirmation:NativeActionButton?=null
         if (inputMode) {
             box.addView(nativeGuidanceMessage(context,"무엇을 도와드릴까요?"))
             box.addView(button("말로 요청하기",Glyph.MIC){voice()})
@@ -85,7 +114,13 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
             box.addView(write)
             box.addView(writing)
         } else {
-            box.addView(nativeGuidanceMessage(context,if(value.phase==Phase.ERROR)"안내를 이어가지 못했어요." else value.message))
+            box.addView(when(value.phase){
+                Phase.THINKING -> if(value.stepFeedback==StepFeedback.PRAISE)nativeGuidancePraise(context)
+                    else nativeGuidanceStatus(context,value.thinkingMessage())
+                Phase.COMPLETE -> nativeGuidancePraise(context)
+                Phase.ERROR -> nativeGuidanceMessage(context,"안내를 이어가지 못했어요.")
+                else -> nativeGuidanceMessage(context,value.message)
+            })
             when(value.phase) {
                 Phase.QUESTION -> {
                     value.pending?.options?.forEach { option -> box.addView(button(option) { AppRuntime.loop.answer(option) }) }
@@ -98,37 +133,189 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
                     if(answerExpanded)write.visibility=View.GONE
                     alternatives.addView(write)
                     alternatives.addView(answer);alternatives.addView(submit)
-                    if(value.pending?.options?.isNotEmpty()==true){alternatives.visibility=if(answerExpanded)View.VISIBLE else View.GONE;box.addView(button("다른 답변",Glyph.WRITE){alternatives.visibility=View.VISIBLE}.apply{if(answerExpanded)visibility=View.GONE})}
+                    if(value.pending?.options?.isNotEmpty()==true){
+                        alternatives.visibility=if(answerExpanded)View.VISIBLE else View.GONE
+                        lateinit var other:NativeActionButton
+                        other=button("다른 답변",Glyph.WRITE){other.visibility=View.GONE;alternatives.visibility=View.VISIBLE}
+                        if(answerExpanded)other.visibility=View.GONE
+                        box.addView(other)
+                    }
                     box.addView(alternatives)
                     if(answerFocused)answer.post{focusEditor(answer)}
                 }
-                Phase.GUIDING -> box.addView(button(if(value.pending?.action == Action.INPUT) "입력했어요" else "했어요",Glyph.CHECK,primary=true) { AppRuntime.loop.userFinished() })
+                Phase.GUIDING -> if(needsConfirmation(value.pending)){
+                    val label=if(value.pending?.action==Action.INPUT)"입력했어요" else "했어요"
+                    confirmation=button(label,Glyph.CHECK,primary=true){AppRuntime.loop.userFinished()}
+                }
                 Phase.OPEN_APP -> box.addView(button("열었어요",Glyph.CHECK,primary=true) { AppRuntime.loop.userFinished() })
-                Phase.PAUSED, Phase.ERROR -> box.addView(button(if(value.phase==Phase.ERROR)"다시 시도하기" else "이어가기",primary=true) { AppRuntime.resumeGuidance() })
+                Phase.PAUSED -> if(AppRuntime.canOpenAssistantRecoverySettings(value)){
+                    box.addView(button("어시스턴트 설정 열기",primary=true) { AppRuntime.openAssistantRecoverySettings() })
+                    box.addView(button("화면 다시 확인",Glyph.REPEAT) { AppRuntime.resumeGuidance() })
+                }else{
+                    box.addView(button("화면 다시 확인",Glyph.REPEAT,primary=true) { AppRuntime.resumeGuidance() })
+                }
+                Phase.ERROR -> box.addView(button("다시 시도하기",primary=true) { AppRuntime.resumeGuidance() })
                 Phase.COMPLETE -> if(AppRuntime.setupRequirement!=null||AppRuntime.study.state.value.phase==dev.ccomet.chanchanhi04.study.StudyPhase.TASK)box.addView(button(if(AppRuntime.setupRequirement!=null)"찬찬히로 돌아가기"else"설문으로 돌아가기",Glyph.NEXT,primary=true){if(AppRuntime.setupRequirement!=null)AppRuntime.verifySetupStep()else AppRuntime.finishGuide()})
                 else -> Unit
             }
-            if(value.phase in setOf(Phase.GUIDING,Phase.QUESTION,Phase.OPEN_APP))controls(box,
-                button("다시 듣기",Glyph.REPEAT){AppRuntime.loop.repeat()},nativeEndGuidanceButton(context){AppRuntime.finishGuide()})
-            else box.addView(nativeEndGuidanceButton(context){AppRuntime.finishGuide()})
         }
         if(inputMode)box.addView(button("닫기",Glyph.CLOSE){close()})
         val focusable = inputMode || value.phase == Phase.QUESTION
         val flags = (if (focusable) WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        val shadow=Foundation.PanelShadowInsetDp
-        val p = WindowManager.LayoutParams((screenWidth()-dp((Foundation.SheetMarginDp-shadow)*2)).coerceAtMost(dp(Foundation.MaxWidthDp+shadow*2)).coerceAtLeast(1),
+        val existing=panel
+        if(existing!=null){
+            params?.let{it.flags=flags;it.width=panelWidth()}
+            existing.replaceBody(box,animate=animate&&!hidden&&existing.isShown,confirmation=confirmation)
+            existing.thinkingSurface(thinking)
+            restorePanelHeight()
+            return
+        }
+        val header=NativeSheetHeader(context,{atTop=!atTop;snap()},::attachDrag)
+        val p = WindowManager.LayoutParams(panelWidth(),
             -2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,flags,PixelFormat.TRANSLUCENT).apply {
-            gravity = (if(preferredTop!=null||atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
-            y = preferredTop?:offset(atTop); softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            val anchor=preferredAnchor?:PanelAnchor(atTop,offset(atTop))
+            gravity = panelGravity(anchor.top)
+            y = anchor.offset; softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             setTitle("${context.getString(dev.ccomet.chanchanhi04.R.string.app_name)} 안내")
             if(android.os.Build.VERSION.SDK_INT>=30) setFitInsetsTypes(0)
         }
-        val scroll=nativeGuidanceWindow(context,header,box){panelHeightLimit?:safeHeight()}
+        val scroll=nativeGuidanceWindow(context,header,box,confirmation){panelHeightLimit?:safeHeight()}
+        scroll.thinkingSurface(thinking)
+        if(compactTyping)updateCompactPanel(scroll)
         panel = scroll; params = p
         scroll.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->avoidTarget();reportPosition()}
         wm.addView(scroll,p)
         if(hidden) scroll.visibility = View.INVISIBLE
         scroll.post { avoidTarget();reportPosition() }
+    }
+    private fun panelWidth():Int {
+        val shadow=Foundation.PanelShadowInsetDp
+        return (screenWidth()-dp((Foundation.PagePaddingDp-shadow)*2)).coerceAtMost(dp(Foundation.MaxWidthDp+shadow*2)).coerceAtLeast(1)
+    }
+    private fun needsConfirmation(call:ToolCall?):Boolean {
+        if(call?.region!=null&&call.nodeId==null)return true
+        return when(call?.action){
+            Action.INPUT,Action.DOUBLE_TAP,Action.DRAG,Action.HOLD_DRAG,Action.ADJUST,Action.ZOOM_IN,Action.ZOOM_OUT->true
+            else->false
+        }
+    }
+    private fun positionCommands(){
+        if(inputMode)return
+        val creating=commands.isEmpty()
+        if(creating){
+            val settings=NativeActionButton(context,"설정",Glyph.SETTINGS,ActionStyle.SECONDARY){showMenu()}
+            val end=nativeEndGuidanceButton(context){AppRuntime.finishGuide()}
+            settings.contentColor(Foundation.GuideCommandLabel)
+            end.contentColor(Foundation.GuideCommandLabel)
+            commands=listOf(settings,end).map{view->
+                view to overlayParams(-2,-2,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,view.label)
+            }
+        }
+        val rowWidth=(screenWidth()-dp(Foundation.PagePaddingDp*2)).coerceIn(1,dp(Foundation.MaxWidthDp))
+        val side=(screenWidth()-rowWidth)/2
+        val buttonSpace=(rowWidth-dp(Foundation.GapDp)).coerceAtLeast(2)
+        val labelWidths=commands.map{it.first.comfortableWidth()}
+        val iconsOnly=labelWidths.sum()>buttonSpace
+        val iconButtonWidth=dp(Foundation.TouchDp).coerceAtMost(buttonSpace/2)
+        val margin=dp(Foundation.PagePaddingDp)
+        val top=systemOffset(true)+margin
+        val height=commandHeight()
+        commandsAtBottom=highlightActive&&target?.let{it.top<top+height+dp(Foundation.FocusCutoutPaddingDp)&&it.bottom>top}==true
+        val y=if(commandsAtBottom)systemOffset(false)+margin else top
+        commands.forEachIndexed{index,(view,p)->
+            val gravity=(if(commandsAtBottom)Gravity.BOTTOM else Gravity.TOP) or (if(index==0)Gravity.LEFT else Gravity.RIGHT)
+            view.showIconOnly(iconsOnly)
+            view.visibility=if(hidden||compactTyping)View.INVISIBLE else View.VISIBLE
+            val width=if(iconsOnly)iconButtonWidth else labelWidths[index]
+            val changed=p.gravity!=gravity||p.width!=width||p.y!=y||p.x!=side
+            p.gravity=gravity;p.width=width;p.y=y;p.x=side
+            if(creating){
+                view.addOnLayoutChangeListener{_,_,_,_,_,_,oldTop,_,oldBottom->if(view.height!=oldBottom-oldTop)safeInsetsChanged()}
+                wm.addView(view,p)
+            } else if(changed)wm.updateViewLayout(view,p)
+        }
+    }
+    private fun commandHeight()=maxOf(dp(Foundation.TouchDp),commands.maxOfOrNull{it.first.height}?:0)
+    private fun compactCommands():Pair<NativeActionButton,NativeActionButton>{
+        lateinit var settings:NativeActionButton
+        settings=NativeActionButton(context,"설정",Glyph.SETTINGS,ActionStyle.SECONDARY){showMenu(settings,aboveAnchor=true)}
+        val end=nativeEndGuidanceButton(context){AppRuntime.finishGuide()}
+        settings.showIconOnly(true,compact=true)
+        end.showIconOnly(true,compact=true)
+        settings.contentColor(Foundation.GuideCommandLabel)
+        end.contentColor(Foundation.GuideCommandLabel)
+        return settings to end
+    }
+    private fun updateCompactPanel(window:NativeGuidanceWindow){
+        if(!compactTyping){window.compactConfirmation(null);return}
+        val toggle=NativeActionButton(context,if(typingCollapsed)"안내 보기" else "안내 접기",
+            if(typingCollapsed)Glyph.INFO else Glyph.BACK,ActionStyle.PAGE){
+            dismissMenu()
+            typingCollapsed=!typingCollapsed
+            updateCompactPanel(window)
+            restorePanelHeight()
+        }
+        val confirm=button("입력했어요",Glyph.CHECK,primary=true){AppRuntime.loop.userFinished()}.apply{fitCompactCaption()}
+        window.compactConfirmation(compactCommands(),toggle,confirm,typingCollapsed)
+    }
+    private fun dismissMenu(){
+        val current=menu?:return
+        menu=null
+        wm.removeViewImmediate(current)
+    }
+    private fun showMenu(anchor:View?=commands.firstOrNull()?.first,aboveAnchor:Boolean=commandsAtBottom){
+        if(menu!=null){dismissMenu();return}
+        val menuAnchor=anchor?:return
+        val entries=nativeGuidancePanel(context,Foundation.HeadingGapDp).apply{
+            addView(NativeActionButton(context,"다시 듣기",Glyph.REPEAT,ActionStyle.TEXT){dismissMenu();AppRuntime.loop.repeat()})
+            addView(NativeActionButton(context,"오류 신고",Glyph.REPORT,ActionStyle.TEXT){dismissMenu();reportIssue()})
+            if(state.phase==Phase.GUIDING&&!needsConfirmation(state.pending)){
+                addView(NativeActionButton(context,"했어요",Glyph.CHECK,ActionStyle.TEXT){dismissMenu();AppRuntime.loop.userFinished()})
+            }
+        }
+        val width=minOf(dp(Foundation.GuideMenuMaxWidthDp),screenWidth()-dp(Foundation.PagePaddingDp*2)).coerceAtLeast(1)
+        val location=IntArray(2).also(menuAnchor::getLocationOnScreen)
+        val gap=dp(Foundation.HeadingGapDp)
+        val available=if(aboveAnchor)location[1]-systemOffset(true)-gap
+            else screenHeight()-systemOffset(false)-location[1]-menuAnchor.height-gap
+        val viewport=object:ScrollView(context){
+            override fun onTouchEvent(event:MotionEvent):Boolean {
+                if(event.actionMasked==MotionEvent.ACTION_OUTSIDE){dismissMenu();return true}
+                return super.onTouchEvent(event)
+            }
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+                if(event.keyCode==KeyEvent.KEYCODE_BACK){
+                    if(event.action==KeyEvent.ACTION_UP)dismissMenu()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply{
+            addView(entries)
+            measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(available.coerceAtLeast(1),View.MeasureSpec.AT_MOST))
+        }
+        val flags=WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        val p=overlayParams(width,viewport.measuredHeight,flags,"안내 설정 메뉴").apply{
+            gravity=Gravity.TOP or Gravity.LEFT
+            x=location[0]
+            y=if(aboveAnchor)location[1]-gap-height else location[1]+menuAnchor.height+gap
+        }
+        wm.addView(viewport,p)
+        menu=viewport
+    }
+    private fun reportIssue(){
+        val address="ccomet0810@gmail.com"
+        val draft=Intent(Intent.ACTION_SENDTO,Uri.parse("mailto:$address?subject=${Uri.encode("찬찬히 오류 신고")}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try{
+            context.startActivity(draft)
+            if(state.phase in setOf(Phase.THINKING,Phase.GUIDING,Phase.QUESTION,Phase.OPEN_APP)){
+                AppRuntime.loop.pause("오류 신고를 작성한 뒤 안내를 이어갈 수 있어요.")
+            }
+        }catch(_:ActivityNotFoundException){
+            Toast.makeText(context,"이메일 앱을 열 수 없어요. $address 로 신고해주세요.",Toast.LENGTH_LONG).show()
+        }
     }
     private fun hideKeyboard(view: View) { context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken,0); view.clearFocus() }
     private fun focusEditor(input:EditText){input.post{if(input.isAttachedToWindow&&input.isShown){input.requestFocus();context.getSystemService(InputMethodManager::class.java).showSoftInput(input,InputMethodManager.SHOW_IMPLICIT)}}}
@@ -137,26 +324,31 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
         context.startActivity(Intent(context,VoiceInputActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
     private fun attachDrag(handle: View) {
-        var startY = 0f; var initial = 0; var dragging = false
+        var startY = 0f; var initial = 0
         handle.setOnTouchListener { _, event ->
             val p = params ?: return@setOnTouchListener false
             val box=panel?:return@setOnTouchListener false
             when(event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val location=IntArray(2);box.getLocationOnScreen(location)
-                    startY=event.rawY;initial=location[1];dragging=false
-                    p.gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL;p.y=initial
+                    startY=event.rawY;initial=windowPosition(box)[1];draggingPanel=false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val delta = event.rawY-startY
-                    if(abs(delta)>dp(5)) dragging = true
+                    if(abs(delta)>dp(5)) draggingPanel = true
+                    if(!draggingPanel)return@setOnTouchListener true
                     val top=offset(true);val bottom=(screenHeight()-offset(false)-box.height).coerceAtLeast(top)
+                    p.gravity=panelGravity(true)
                     p.y=(initial+delta.toInt()).coerceIn(top,bottom)
-                    preferredTop=p.y;wm.updateViewLayout(box,p);reportPosition();true
+                    wm.updateViewLayout(box,p);reportPosition();true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if(dragging) {preferredTop=p.y;atTop=p.y+box.height/2<screenHeight()/2;avoidTarget();reportPosition()}
+                    if(draggingPanel) {
+                        draggingPanel=false
+                        atTop=p.y+box.height/2<screenHeight()/2
+                        preferredAnchor=PanelAnchor(atTop,if(atTop)p.y else (screenHeight()-p.y-box.height).coerceAtLeast(0))
+                        avoidTarget();reportPosition()
+                    }
                     else if(event.actionMasked == MotionEvent.ACTION_UP) handle.performClick()
                     true
                 }
@@ -166,31 +358,76 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
     }
     private fun snap() {
         val p = params ?: return
-        preferredTop=null
-        p.gravity = (if(atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
+        preferredAnchor=null
+        p.gravity = panelGravity(atTop)
         p.y = offset(atTop); panel?.let { wm.updateViewLayout(it,p) }
-        panel?.post{avoidTarget()}
+        restorePanelHeight()
         reportPosition()
+    }
+    private fun panelGravity(top:Boolean)=(if(top)Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
+    private fun windowPosition(view:View):IntArray {
+        val point=IntArray(2).also(view::getLocationOnScreen)
+        val p=params
+        // Full-screen overlay coordinates are relative to the bottom edge in this gravity.
+        if(p!=null&&(p.gravity and Gravity.VERTICAL_GRAVITY_MASK)==Gravity.BOTTOM)point[1]=screenHeight()-p.y-view.height
+        return point
     }
     private fun screenWidth()=if(android.os.Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds.width()else context.resources.displayMetrics.widthPixels
     private fun screenHeight()=if(android.os.Build.VERSION.SDK_INT>=30)wm.currentWindowMetrics.bounds.height()else context.resources.displayMetrics.heightPixels
     private fun offset(top:Boolean):Int {
-        val keyboard=(context as? android.accessibilityservice.AccessibilityService)?.windows?.firstOrNull{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
-            ?.let{w->android.graphics.Rect().also{w.getBoundsInScreen(it)}}?.takeIf{!it.isEmpty}?.let{(screenHeight()-it.top).coerceAtLeast(0)}?:0
+        val system=systemOffset(top)
+        return if(!compactTyping&&commands.isNotEmpty()&&top!=commandsAtBottom)system+dp(Foundation.PagePaddingDp*2)+commandHeight() else system
+    }
+    private fun systemOffset(top:Boolean):Int {
         if(android.os.Build.VERSION.SDK_INT>=30) {
-            val insets=wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            return if(top)insets.top else maxOf(dp(8),maxOf(insets.bottom,keyboard))
+            val metrics=wm.currentWindowMetrics
+            val insets=metrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            if(top)return insets.top
+            val keyboard=keyboardBounds()?.let{metrics.bounds.height()-it.top}?:0
+            return maxOf(dp(8),insets.bottom,keyboard)
         }
         @Suppress("DEPRECATION") val insets=panel?.rootWindowInsets
-        @Suppress("DEPRECATION") return if(top)maxOf(dp(24),insets?.systemWindowInsetTop?:dp(48))else maxOf(dp(8),insets?.systemWindowInsetBottom?:dp(32),keyboard)
+        @Suppress("DEPRECATION")
+        if(top)return maxOf(dp(24),insets?.systemWindowInsetTop?:dp(48))
+        val keyboard=keyboardBounds()?.let{screenHeight()-it.top}?:0
+        @Suppress("DEPRECATION") return maxOf(dp(8),insets?.systemWindowInsetBottom?:dp(32),keyboard)
     }
     private fun safeHeight()=(screenHeight()-offset(true)-offset(false)).coerceAtLeast(1)
+    private fun keyboardBounds(windows:List<AccessibilityWindowInfo> = (context as? AccessibilityService)?.windows.orEmpty()):Rect?=
+        windows.firstOrNull{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+            ?.let{Rect().also(it::getBoundsInScreen)}?.takeUnless{it.isEmpty}
+    private fun updateTypingCue(){
+        val view=focus?:return
+        val keyboard=focusedEditorKeyboard()
+        editorKeyboardVisible=keyboard!=null
+        view.editingKeyboard(keyboard)
+        val compact=keyboard!=null&&keyboard.top-systemOffset(true)<dp(Foundation.CompactContentHeightDp)
+        if(compactTyping!=compact){
+            compactTyping=compact
+            typingCollapsed=compact
+            dismissMenu()
+            panel?.let(::updateCompactPanel)
+        }
+    }
+    private fun focusedEditorKeyboard():Rect?{
+        val field=target?:return null
+        if(state.phase!=Phase.GUIDING||state.pending?.action!=Action.INPUT)return null
+        val windows=(context as? AccessibilityService)?.windows.orEmpty()
+        val keyboard=keyboardBounds(windows)?:return null
+        val editor=windows.firstOrNull{it.id==state.screen?.windowId}?.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val editorBounds=editor?.takeIf{it.isEditable}?.let{Rect().also(it::getBoundsInScreen)}
+        val editing=editorBounds?.contains((field.left+field.right)/2,(field.top+field.bottom)/2)==true
+        return keyboard.takeIf{editing}
+    }
     private fun restorePanelHeight() {
         panelHeightLimit=null
         params?.height=WindowManager.LayoutParams.WRAP_CONTENT
         panel?.let{params?.let{p->wm.updateViewLayout(it,p)};it.requestLayout();it.post{avoidTarget()}}
     }
     fun safeInsetsChanged() {
+        if(panel==null&&commands.isEmpty())return
+        updateTypingCue()
+        if(commands.isNotEmpty())positionCommands()
         val area=offset(true) to (screenHeight()-offset(false))
         if(lastSafeArea!=area){lastSafeArea=area;restorePanelHeight()}
         avoidTarget()
@@ -199,33 +436,75 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
     private fun avoidTarget() {
         val box = panel ?: return
         val p=params?:return
-        if(box.height==0) return
-        val location = IntArray(2); box.getLocationOnScreen(location)
-        val safeTop=offset(true);val safeBottom=(screenHeight()-offset(false)).coerceAtLeast(safeTop+1)
+        if(box.height==0||draggingPanel) return
+        val location=windowPosition(box)
+        val height=screenHeight()
+        val safeTop=offset(true);val safeBottom=(height-offset(false)).coerceAtLeast(safeTop+1)
+        val desiredTop=preferredAnchor?.viewTop(height,box.height)?:location[1]
         val rect=target?.takeIf{it.right>location[0]&&it.left<location[0]+box.width}
-        val placement=VisualSetupAvoidance.place(safeTop,safeBottom,box.height,preferredTop?:location[1],rect?.top,rect?.bottom,dp(Foundation.GapDp))
+        val gap=dp(when{
+            typingCollapsed->Foundation.HeadingGapDp
+            rect!=null&&state.phase==Phase.GUIDING->Foundation.GuideTargetGapDp
+            else->Foundation.GapDp
+        })
+        val targetPlacement=VisualSetupAvoidance.place(safeTop,safeBottom,box.height,desiredTop,rect?.top,rect?.bottom,gap)
+        val handPlacement=if(rect!=null&&preferredAnchor==null&&state.pending?.action==Action.TAP){
+            val reach=dp(Foundation.FocusHandReachDp)
+            val center=(rect.top+rect.bottom)/2
+            val above=center+reach>height&&center>reach
+            val handTop=if(above)minOf(rect.top,center-reach)else rect.top
+            val handBottom=if(above)rect.bottom else maxOf(rect.bottom,center+reach)
+            val primaryBottom=box.primaryActionBottom()?:box.height
+            VisualSetupAvoidance.place(safeTop,safeBottom,box.height,location[1],handTop,handBottom,gap)
+                .takeIf{it.avoidsTarget&&it.height>=minOf(primaryBottom,targetPlacement.height)}
+        }else null
+        val minimum=box.minimumConfirmationHeight()?.coerceAtMost(box.height)?:0
+        val placement=if(targetPlacement.height<minimum&&(state.pending?.action!=Action.INPUT||editorKeyboardVisible)&&!typingCollapsed)
+            VisualSetupAvoidance.place(safeTop,safeBottom,box.height,desiredTop).copy(avoidsTarget=false)
+        else handPlacement?.takeIf{it.height>=minimum}?:targetPlacement
         avoidanceLimited=!placement.avoidsTarget
         val heightChanged=placement.height<box.height
         if(heightChanged){panelHeightLimit=placement.height;p.height=placement.height;box.requestLayout()}
-        if(p.gravity!=(Gravity.TOP or Gravity.CENTER_HORIZONTAL)||p.y!=placement.top||heightChanged) {
-            p.gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL;p.y=placement.top
+        // Keep the current edge through a pure resize. Re-anchor only when the panel has to move.
+        if(placement.top!=location[1]&&(rect!=null||preferredAnchor!=null))
             atTop=placement.top+placement.height/2<(safeTop+safeBottom)/2
+        val gravity=panelGravity(atTop)
+        val y=if(atTop)placement.top else (height-placement.top-placement.height).coerceAtLeast(0)
+        if(p.gravity!=gravity||p.y!=y||heightChanged) {
+            p.gravity=gravity;p.y=y
             wm.updateViewLayout(box,p)
         }
     }
-    private fun drawTarget(value:AgentState) {
-        val system=value.pending?.action in setOf(Action.NOTIFICATIONS,Action.QUICK_SETTINGS)
-        if(value.phase!=Phase.GUIDING || value.target==null&&!system) {
-            focus?.let{runCatching{wm.removeViewImmediate(it)};it.release()};focus=null;return
-        }
+    private fun overlayParams(width:Int,height:Int,flags:Int,title:String)=WindowManager.LayoutParams(
+        width,height,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT
+    ).apply{
+        setTitle("찬찬히 $title")
+        if(android.os.Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
+    }
+    private fun backdropFlags():Int {
+        val block=thinking&&hiddenReasons.all{it=="capture"}
+        return WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            (if(block)0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+    }
+    private fun drawBackdrop(value:AgentState) {
         val view=focus?:GestureFocusView(context,::reportPosition).also{
-            wm.addView(it,WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.START;setTitle("찬찬히 강조")
-                if(android.os.Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)})
-            focus=it
+            val p=overlayParams(-1,-1,backdropFlags(),"화면 강조").apply{gravity=Gravity.TOP or Gravity.LEFT}
+            focus=it;focusParams=p
+            wm.addView(it,p)
         }
-        view.target(value);view.visibility=if(hidden)View.INVISIBLE else View.VISIBLE
+        view.target(value)
+        updateTypingCue()
+        updateBackdropVisibility()
+    }
+    private fun updateBackdropVisibility(){
+        val view=focus?:return
+        val p=focusParams?:return
+        val flags=backdropFlags()
+        if(p.flags!=flags){p.flags=flags;wm.updateViewLayout(view,p)}
+        view.showEffects(!hidden)
+        val block=flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE==0
+        view.visibility=if(hidden&&!block)View.INVISIBLE else View.VISIBLE
     }
     /** An observed activation stops the demonstration; the agent separately verifies the result. */
     fun onInteraction(event:UserInteraction,eventBounds:NodeBounds){
@@ -237,24 +516,39 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
         val visual=call.region!=null&&!eventBounds.isEmpty&&eventBounds.left<=b.left+(b.right-b.left)/2&&eventBounds.right>b.left+(b.right-b.left)/2&&eventBounds.top<=b.top+(b.bottom-b.top)/2&&eventBounds.bottom>b.top+(b.bottom-b.top)/2
         if((bound||visual)&&event.kind in setOf("click","long_click","scroll","focus","text","selected"))focus?.dismiss()
     }
-    private fun hideFor(reason:String,value:Boolean) {if(value)hiddenReasons.add(reason)else hiddenReasons.remove(reason);panel?.visibility=if(hidden)View.INVISIBLE else View.VISIBLE;focus?.visibility=if(hidden)View.INVISIBLE else View.VISIBLE;reportPosition()}
+    private fun hideFor(reason:String,value:Boolean) {
+        if(value)hiddenReasons.add(reason)else hiddenReasons.remove(reason)
+        if(hidden)dismissMenu()
+        val visibility=if(hidden)View.INVISIBLE else View.VISIBLE
+        panel?.visibility=visibility
+        commands.forEach{it.first.visibility=if(compactTyping)View.INVISIBLE else visibility}
+        updateBackdropVisibility()
+        reportPosition()
+    }
     fun setHidden(value:Boolean)=hideFor("capture",value)
     fun setVoiceHidden(value:Boolean)=hideFor("voice",value)
     fun setHostHidden(value:Boolean)=hideFor("host",value)
     fun setSuppressed(value:Boolean)=hideFor("settings",value)
     fun configurationChanged() {
         // Wait for a fresh observation before restoring any screen-coordinate demonstration.
-        focus?.let{runCatching{wm.removeViewImmediate(it)};it.release()};focus=null
-        if(panel!=null)build(state)
+        dismissMenu()
+        target=null
+        focus?.target(state.copy(target=null,screen=null))
+        if(panel!=null){
+            removeCommands()
+            positionCommands()
+            panelHeightLimit=null
+            build(state,recreateWindow=true)
+        }
     }
     private var reportPosted=false
-    /** Measure the native window after layout; never infer its position from intended gravity. */
+    /** Report the laid-out size and its position in screen coordinates. */
     fun reportPosition(){
         if(reportPosted)return
         reportPosted=true
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             reportPosted=false
-            val view=panel;val position=IntArray(2);view?.getLocationOnScreen(position)
+            val view=panel;val position=view?.let(::windowPosition)?:IntArray(2)
             focus?.exclusion(view?.takeIf{it.isShown}?.let{NodeBounds(position[0],position[1],position[0]+it.width,position[1]+it.height)})
             measured(mapOf("visible" to (view?.isShown==true && view.isAttachedToWindow),
                 "panel" to view?.let{listOf(position[0],position[1],position[0]+it.width,position[1]+it.height)},
@@ -264,13 +558,15 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
         }
     }
     fun diagnostics():Map<String,Any?> {
-        val position=IntArray(2);panel?.getLocationOnScreen(position)
+        val position=panel?.let(::windowPosition)?:IntArray(2)
         return mapOf("phase" to state.phase.name,"attached" to (panel?.isAttachedToWindow==true),
             "shown" to (panel?.isShown==true),"width" to (panel?.width ?: 0),"height" to (panel?.height ?: 0),"hidden" to hidden,
-            "gesture" to focus?.diagnostics(),"top" to position[1],"bottom" to position[1]+(panel?.height ?: 0),"highlightAttached" to (focus?.isAttachedToWindow==true),"avoidanceLimited" to avoidanceLimited,"viewport" to viewportDiagnostics())
+            "gesture" to focus?.diagnostics(),"top" to position[1],"bottom" to position[1]+(panel?.height ?: 0),"highlightAttached" to (highlightActive&&focus?.isAttachedToWindow==true),
+            "anchor" to if(atTop)"top" else "bottom","avoidanceLimited" to avoidanceLimited,
+            "typingCollapsed" to typingCollapsed,"viewport" to viewportDiagnostics())
     }
     private fun viewportDiagnostics():Map<String,Any?> {
-        val window=panel as? NativeGuidanceWindow?:return emptyMap()
+        val window=panel?:return emptyMap()
         val scroll=window.scrollViewport;val viewport=window.viewportBounds();val header=window.headerBounds()
         return mapOf("top" to viewport.top,"bottom" to viewport.bottom,"height" to viewport.height().coerceAtLeast(0),
             "headerTop" to header.top,"headerBottom" to header.bottom,
@@ -279,6 +575,16 @@ class GuidanceOverlay(private val context: Context,private val measured:(Map<Str
             "withinWindow" to (viewport.top>=header.bottom&&viewport.bottom<=window.height-window.paddingBottom))
     }
     private fun removePanel() { panel?.let { runCatching { wm.removeViewImmediate(it) } }; panel = null; params = null }
-    fun close() { removePanel(); focus?.let { runCatching { wm.removeViewImmediate(it) }; it.release() }; focus = null; key = "";target=null;preferredTop=null;panelHeightLimit=null;avoidanceLimited=false }
+    private fun removeCommands(){
+        dismissMenu()
+        commands.forEach{(button,_)->runCatching{wm.removeViewImmediate(button)}}
+        commands=emptyList()
+    }
+    private fun removeChrome(){
+        removeCommands()
+        focus?.let{runCatching{wm.removeViewImmediate(it)};it.release()}
+        focus=null;focusParams=null
+    }
+    fun close() { removePanel(); removeChrome(); key = "";target=null;preferredAnchor=null;draggingPanel=false;panelHeightLimit=null;avoidanceLimited=false;lastSafeArea=null;inputMode=false;compactTyping=false;typingCollapsed=false;editorKeyboardVisible=false }
 
 }

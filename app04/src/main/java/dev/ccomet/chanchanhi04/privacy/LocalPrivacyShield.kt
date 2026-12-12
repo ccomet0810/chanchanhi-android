@@ -2,6 +2,7 @@ package dev.ccomet.chanchanhi04.privacy
 
 import dev.ccomet.chanchanhi04.agent.AgentRequest
 import dev.ccomet.chanchanhi04.agent.ToolCall
+import kotlinx.coroutines.CancellationException
 
 /**
  * V04Model이 쓰는 휴대폰 로컬 개인정보 보호 계층입니다. 모든 온라인 AI 요청이 이 한 곳을 거칩니다.
@@ -16,13 +17,17 @@ class LocalPrivacyShield(
     private val imageDetector = CombinedPiiDetector(listOfNotNull(PiiRules, entities))
     private val redactor by lazy { redactorFactory(imageDetector) }
     private var vault = PseudonymVault()
-    private var vaultGoal: String? = null
+    private var vaultSession: String? = null
 
     fun prepare() { (entities as? MlKitEntityDetector)?.prepareAsync() }
 
-    /** 같은 목표(한 안내 세션) 동안 같은 토큰을 쓰고, 새 목표가 시작되면 원문 표를 버린다. */
+    /** 한 안내 세션 안에서 같은 토큰을 쓰고, 새 세션이 시작되면 원문 표를 버린다. */
     @Synchronized fun vaultFor(request: AgentRequest): PseudonymVault {
-        if (request.goal != vaultGoal) { vault = PseudonymVault(); vaultGoal = request.goal }
+        val session = request.sessionId ?: return PseudonymVault()
+        if (session != vaultSession) {
+            vault = PseudonymVault()
+            vaultSession = session
+        }
         return vault
     }
 
@@ -37,7 +42,9 @@ class LocalPrivacyShield(
                 val (masked, report) = redactor!!.redact(image, result.privateNodes[image.observation.id].orEmpty(), image.observation.privateRegions, vault)
                 imageReport = report
                 out.copy(image = masked)
-            } catch (e: Exception) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 // 이미지를 확실히 가리지 못하면 이미지 없이 보낸다(접근성 정보만으로 안내).
                 imageDropped = true
                 out.copy(image = null)

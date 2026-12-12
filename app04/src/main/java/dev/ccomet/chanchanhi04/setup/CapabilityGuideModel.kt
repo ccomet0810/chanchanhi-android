@@ -35,6 +35,11 @@ object CapabilityTaskContext{
         appendLine("홈/뒤로 안내가 반복되면 같은 경로를 계속 요구하지 말고 원인을 확인하고 재계획한다. 목표를 완료했다고 finish로 선언하지 않는다. 완료는 앱이 OS 상태로 검증한다.")
         if(context.verifyInvocation)appendLine("추가 목표: 실제 우리 앱의 도우미 호출까지 확인한다. OS에서 우리 앱이 기본 도우미인 것을 확인한 뒤 휴대폰의 도우미 호출 동작을 안내한다. 옆 버튼 길게 누르기는 경로 힌트이며 실제 기기 동작은 확인한다. 실제 VoiceInteractionSession.onShow 콜백만 호출 완료 근거다. 사용자 답변이나 화면 표시로 대체하지 않는다.")
     }
-    /** Unreadable means unavailable, never a synthetic Settings observation or guessed next tap. */
-    fun unavailableMessage()="현재 화면을 읽을 수 없어 다음 행동을 확인하지 못했어요. 읽을 수 있는 화면으로 돌아온 뒤 이어가기를 눌러주세요. 설정 완료 여부는 휴대폰의 실제 상태로 확인할게요."
+    fun selectAssistant(appLabel:String)="기본 디지털 어시스턴트 앱 목록에서 ‘$appLabel’을 선택해주세요."
+
+    /** Describe the user's task without claiming to see a button or its location. */
+    fun unavailableMessage(context:CapabilityGuideContext,actual:SetupSnapshot):String{
+        if(actual.assistant&&context.verifyInvocation)return "찬찬히가 기본 어시스턴트로 설정됐어요. 옆 버튼을 길게 눌러 찬찬히를 열어주세요."
+        return "이 화면은 읽을 수 없어요. ${selectAssistant(context.appLabel)}"
+    }
 }

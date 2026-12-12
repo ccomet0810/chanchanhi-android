@@ -1,5 +1,6 @@
 package dev.ccomet.chanchanhi04.agent
 
+import dev.ccomet.chanchanhi04.ui.Foundation
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,7 +22,8 @@ object GestureRetargeter {
         val vx=ex-sx;val vy=ey-sy
         val size=(density*.62f).toDouble()
         // Point down from above at the bottom edge, rather than cutting off the whole hand.
-        val flip=if(cue.start.y+145*density>height&&cue.start.y>145*density)-1 else 1
+        val reach=Foundation.FocusHandReachDp*density
+        val flip=if(cue.start.y+reach>height&&cue.start.y>reach)-1 else 1
         val scale=size*flip
         val output=JSONArray()
         for(i in 0 until layers.length()){
@@ -36,20 +38,35 @@ object GestureRetargeter {
                 v.put(1,cue.start.y+(cue.end.y-cue.start.y)*fraction+(y-sy-vy*fraction)*scale)
             }
             values(ks.getJSONObject("s")){v->v.put(0,v.getDouble(0)*scale);v.put(1,v.getDouble(1)*scale)}
-            if(name!="Hand"&&name!="Pinch hand")recolor(layer)
+            val hand=name=="Hand"||name=="Pinch hand"
+            recolor(layer,hand)
             output.put(layer)
         }
         require(output.length()>0)
         d.put("layers",output).put("w",width).put("h",height)
         return d.toString()
     }
-    private fun recolor(value:Any){
+    private fun recolor(value:Any,hand:Boolean){
         when(value){
             is JSONObject->{
-                if(value.optString("ty") in setOf("fl","st"))value.optJSONObject("c")?.takeIf{it.optInt("a")==0}?.put("k",JSONArray(listOf(20/255.0,83/255.0,45/255.0,1)))
-                value.keys().forEach{k->recolor(value.get(k))}
+                val type=value.optString("ty")
+                if(type=="fl"||type=="st"){
+                    val color=when{
+                        !hand->Foundation.GestureContact
+                        type=="fl"->Foundation.GestureHandSurface
+                        else->Foundation.GestureHandOutline
+                    }
+                    value.optJSONObject("c")?.let{property->
+                        values(property){components->
+                            components.put(0,((color shr 16) and 255)/255.0)
+                            components.put(1,((color shr 8) and 255)/255.0)
+                            components.put(2,(color and 255)/255.0)
+                        }
+                    }
+                }
+                value.keys().forEach{k->recolor(value.get(k),hand)}
             }
-            is JSONArray->for(i in 0 until value.length())recolor(value.get(i))
+            is JSONArray->for(i in 0 until value.length())recolor(value.get(i),hand)
         }
     }
 }

@@ -9,7 +9,8 @@ data class StudyState(val phase:StudyPhase=StudyPhase.INTRO,val participantId:St
     val sessions:List<String> = emptyList(),val outcome:String?=null,val post:JSONObject?=null,val completionSeen:Boolean=false,val mission:JSONObject?=null,
     val profileAnswers:JSONObject?=null,val baselineAnswers:JSONObject?=null,val postAnswers:JSONObject?=null,val testFixture:Boolean=false,val uiEpoch:Long=0,val resultRequested:Boolean=false,
     val missionKnowledge:String?=null,val missionMethod:String?=null,val recordsConsent:Boolean=true,
-    val initialAnswers:JSONObject=JSONObject(),val answerHistory:JSONArray=JSONArray(),val missionReason:String?=null)
+    val initialAnswers:JSONObject=JSONObject(),val answerHistory:JSONArray=JSONArray(),val missionReason:String?=null,
+    val followUpConsent:Boolean=false,val followUpSessions:List<String> = emptyList())
 
 /** The same versioned questionnaire is bundled on Android and the server. No app-button routes here. */
 class StudyRules(val template:JSONObject) {
@@ -146,10 +147,32 @@ class StudyRules(val template:JSONObject) {
                 state.copy(phase=StudyPhase.POST,outcome=data.getString("outcome"))
             }
             "post_submitted"->{require(state.phase==StudyPhase.POST);answers("post",data);state.copy(phase=StudyPhase.COMPLETE,post=JSONObject(data.toString()))}
+            "followup_consent"->{
+                val enabled=data.getBoolean("enabled")
+                require(state.phase==StudyPhase.COMPLETE&&state.recordsConsent&&data.length()==1&&enabled!=state.followUpConsent)
+                state.copy(followUpConsent=enabled)
+            }
+            "followup_guidance_linked"->{
+                val sessionId=data.getString("sessionId")
+                require(state.phase==StudyPhase.COMPLETE&&state.recordsConsent&&state.followUpConsent&&data.length()==1&&id(sessionId))
+                require(sessionId !in state.sessions&&sessionId !in state.followUpSessions){"이미 연결한 안내예요."}
+                state.copy(followUpSessions=state.followUpSessions+sessionId)
+            }
             "withdrawn","admin_closed"->{require(state.phase !in setOf(StudyPhase.COMPLETE,StudyPhase.WITHDRAWN));state.copy(phase=StudyPhase.WITHDRAWN)}
             else->error("알 수 없는 실험 기록이에요.")
         }
     }
     fun canGuide(state:StudyState,goal:String)=state.phase==StudyPhase.COMPLETE||state.phase==StudyPhase.TASK&&state.mission!=null&&goal.trim()==state.mission.getString("goal")
-    fun association(state:StudyState):Map<String,Any?>?=if(state.phase==StudyPhase.TASK)mapOf("participantId" to state.participantId,"runId" to state.runId,"missionId" to state.mission?.getString("id"),"templateVersion" to version)else null
+    fun association(state:StudyState):Map<String,Any?>? {
+        val missionId=when{
+            state.phase==StudyPhase.TASK->state.mission?.getString("id")
+            state.phase==StudyPhase.COMPLETE&&state.recordsConsent&&state.followUpConsent->FOLLOW_UP_MISSION_ID
+            else->null
+        }?:return null
+        return mapOf("participantId" to state.participantId,"runId" to state.runId,"missionId" to missionId,"templateVersion" to version)
+    }
+
+    companion object {
+        internal const val FOLLOW_UP_MISSION_ID="post_study"
+    }
 }

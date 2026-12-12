@@ -10,6 +10,10 @@ object GestureMapping {
     val assets=listOf("tap","double_tap","long_press","swipe_up","swipe_down","swipe_left","swipe_right","drag_drop","hold_drag","zoom_in","zoom_out")
     private fun point(path:List<Int>,index:Int,width:Int,height:Int)=ContactPoint(path[index]*(width-1)/1000f,path[index+1]*(height-1)/1000f)
     private fun inside(p:ContactPoint,b:NodeBounds)=p.x>=b.left&&p.x<b.right&&p.y>=b.top&&p.y<b.bottom
+    internal fun visibleBounds(target:NodeBounds?,width:Int,height:Int):NodeBounds?=target?.let{
+        NodeBounds(it.left.coerceAtLeast(0),it.top.coerceAtLeast(0),it.right.coerceAtMost(width),it.bottom.coerceAtMost(height))
+            .takeUnless(NodeBounds::isEmpty)
+    }
     fun pathValid(action:Action,path:List<Int>?,target:NodeBounds?,width:Int,height:Int):Boolean {
         val needsPath=action in setOf(Action.DRAG,Action.HOLD_DRAG,Action.ADJUST)
         if(path==null)return !needsPath || action==Action.ADJUST // Old ADJUST remains text-only.
@@ -21,8 +25,8 @@ object GestureMapping {
         if(action in setOf(Action.NOTIFICATIONS,Action.QUICK_SETTINGS)){
             val x=width*.5f;return GestureCue("swipe_down",ContactPoint(x,1f),ContactPoint(x,height*.28f),false)
         }
-        val b=target?.takeUnless{it.isEmpty}?:return null
-        if(b.left<0||b.top<0||b.right>width||b.bottom>height||!pathValid(action,path,b,width,height))return null
+        val b=visibleBounds(target,width,height)?:return null
+        if(!pathValid(action,path,b,width,height))return null
         val center=ContactPoint((b.left+b.right)/2f,(b.top+b.bottom)/2f)
         val left=ContactPoint(b.left+(b.right-b.left)*.2f,center.y);val right=ContactPoint(b.left+(b.right-b.left)*.8f,center.y)
         val top=ContactPoint(center.x,b.top+(b.bottom-b.top)*.2f);val bottom=ContactPoint(center.x,b.top+(b.bottom-b.top)*.8f)

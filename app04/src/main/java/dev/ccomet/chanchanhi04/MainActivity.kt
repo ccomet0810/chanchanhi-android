@@ -15,6 +15,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,6 +48,9 @@ class MainActivity:ComponentActivity() {
     private var notice by mutableStateOf("")
     private var setupHelp by mutableStateOf<SetupRequirement?>(null)
     private var accessDetails by mutableStateOf(false)
+    private var screenAccessHelp by mutableStateOf(false)
+    private var screenSettingsVisited by mutableStateOf(false)
+    private var screenSettingsNotice by mutableStateOf("")
     private lateinit var microphone:MicrophonePermission
     private var microphonePage by mutableStateOf(false)
     private var microphoneLayout by mutableStateOf(PageLayout.ONBOARDING)
@@ -55,6 +60,9 @@ class MainActivity:ComponentActivity() {
         microphonePage=savedInstanceState?.getBoolean("microphone-page")==true
         microphoneLayout=runCatching{PageLayout.valueOf(savedInstanceState?.getString("microphone-layout").orEmpty())}.getOrDefault(PageLayout.ONBOARDING)
         setupHelp=runCatching{SetupRequirement.valueOf(savedInstanceState?.getString("setup-help").orEmpty())}.getOrNull()
+        screenAccessHelp=savedInstanceState?.getBoolean("screen-access-help")==true
+        screenSettingsVisited=savedInstanceState?.getBoolean("screen-settings-visited")==true
+        screenSettingsNotice=savedInstanceState?.getString("screen-settings-notice").orEmpty()
         readMicrophoneIntent(intent)
         setContent {ChanchanhiTheme {Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){UserApp()}}}
     }
@@ -72,6 +80,9 @@ class MainActivity:ComponentActivity() {
     override fun onSaveInstanceState(outState:Bundle){
         microphone.save(outState);outState.putBoolean("microphone-page",microphonePage);outState.putString("microphone-layout",microphoneLayout.name)
         setupHelp?.let{outState.putString("setup-help",it.name)}
+        outState.putBoolean("screen-access-help",screenAccessHelp)
+        outState.putBoolean("screen-settings-visited",screenSettingsVisited)
+        outState.putString("screen-settings-notice",screenSettingsNotice)
         super.onSaveInstanceState(outState)
     }
     private fun readMicrophoneIntent(value:Intent){
@@ -105,11 +116,10 @@ class MainActivity:ComponentActivity() {
         val researchMode=AppEntryPolicy.researchMode(enrolled,study)
         val showStudy=AppEntryPolicy.showStudy(enrolled,study)
         val setup=rememberSetupSnapshot(permissionVersion)
-        val screenUi=rememberScreenSetupPresentation(setup.screen&&screenConnected,setup.screen&&!screenConnected)
+        val screenUi=rememberScreenSetupPresentation(setup.screen&&screenConnected,setup.screen&&!screenConnected,screenSettingsVisited)
         val nativeRequestReady=MicrophoneLaunchGate.allowed(setup.screen,screenConnected&&AppRuntime.service!=null,hostLifecycle.isAtLeast(Lifecycle.State.RESUMED),visualActive)
         val microphoneState=microphone.state
-        val pipAllowed=rememberPipAllowed()
-        val permissions=PermissionJourney.observe(ScreenSetupHelp.supported(this),pipAllowed,setup.screen,screenConnected,microphoneState.status)
+        val permissions=PermissionJourney.observe(false,false,setup.screen,screenConnected,microphoneState.status,microphoneRequired=false)
         val mergedStudyPreparation=showStudy&&study.phase==dev.ccomet.chanchanhi04.study.StudyPhase.INTRO&&microphoneLayout==PageLayout.ONBOARDING
         LaunchedEffect(mergedStudyPreparation){if(mergedStudyPreparation)microphonePage=false}
         if(accessDetails){
@@ -124,11 +134,14 @@ class MainActivity:ComponentActivity() {
                 PreparationPage(microphoneLayout,"화면 안내",onBack=close,actions={
                     Column{
                         ScreenSetupStatus(screenUi)
-                    if(microphoneLayout==PageLayout.ONBOARDING)JourneyActions(screenUi.action,{startSetupFromUser(screenOnly=true)},enabled=!screenUi.waiting,onPrevious=close)
-                        else LargeAction(screenUi.action,Glyph.SETTINGS,{startSetupFromUser(screenOnly=true)},enabled=!screenUi.waiting)
+                    if(microphoneLayout==PageLayout.ONBOARDING)JourneyActions(screenUi.action,{openScreenSettingsFromUser()},enabled=!screenUi.waiting,onPrevious=close)
+                        else LargeAction(screenUi.action,Glyph.SETTINGS,{openScreenSettingsFromUser()},enabled=!screenUi.waiting)
                     }
                 }){
-                    ScreenPreparationContent(false,connecting=setup.screen,modifier=Modifier.weight(1f))
+                    PagedBody(Modifier.fillMaxSize()){
+                        ScreenAccessInstructions()
+                        InformationTextLink("설정이 안 돼요"){screenAccessHelp=true}
+                    }
                 }
                 return
             }
@@ -142,29 +155,43 @@ class MainActivity:ComponentActivity() {
             dev.ccomet.chanchanhi04.study.StudyConsentDetails{collectionDetails=false};return
         }
         if(reviewIntro){BackHandler{reviewIntro=false};IntroductionReviewPage{reviewIntro=false};return}
+        if(screenAccessHelp){
+            BackHandler{screenAccessHelp=false}
+            ScreenAccessHelpPage({screenAccessHelp=false},{screenAccessHelp=false;openScreenSettingsFromUser()},{reviewIntro=true})
+            return
+        }
         if(participantSettings){
+            var followUpError by remember{mutableStateOf("")}
             BackHandler{participantSettings=false}
             ParticipantSettingsPage(study,{participantSettings=false},{participantSettings=false;settings=false},{collectionDetails=true},{
                 AppRuntime.loop.stop();scope.launch{
                     runCatching{withContext(Dispatchers.IO){AppRuntime.study.submit("withdrawn",JSONObject())}}
                         .onSuccess{participantSettings=false;settings=false}.onFailure{notice="참여 상태를 확인해주세요."}
                 }
-            },onEdit={participantSettings=false;settings=false;editStudy=true});return
+            },onEdit={participantSettings=false;settings=false;editStudy=true},onFollowUpConsent={enabled->
+                scope.launch{
+                    runCatching{withContext(Dispatchers.IO){AppRuntime.study.setFollowUpConsent(enabled)}}
+                        .onSuccess{followUpError=""}.onFailure{followUpError="기록 공유 설정을 저장하지 못했어요."}
+                }
+            },followUpError=followUpError);return
         }
         settingsRequirement?.let{requirement->
-            val back={if(requirement==SetupRequirement.SCREEN){ScreenSetupHelp.close();AppRuntime.setup.cancel()};settingsRequirement=null}
+            val back={if(requirement==SetupRequirement.SCREEN){ScreenSetupHelp.close();AppRuntime.setup.cancel()};settingsRequirement=null;notice=""}
             BackHandler(onBack=back)
             PermissionSettingsPage(requirement,setup.granted(requirement)&&(requirement!=SetupRequirement.SCREEN||screenConnected),back,{
                 if(requirement==SetupRequirement.MICROPHONE)openMicrophonePreparation(PageLayout.SETTINGS)
-                else if(requirement==SetupRequirement.SCREEN)startSetupFromUser(screenOnly=true)
-                else if(AppRuntime.service==null)ScreenSetupHelp.open(this@MainActivity)
-                else{AppRuntime.backgroundHost(this@MainActivity);AppRuntime.startCapabilityGuide(requirement)}
-            },connecting=requirement==SetupRequirement.SCREEN&&setup.screen&&!screenConnected);return
+                else if(requirement==SetupRequirement.SCREEN)openScreenSettingsFromUser()
+                else openAssistantSettingsFromUser()
+            },connecting=requirement==SetupRequirement.SCREEN&&setup.screen&&!screenConnected,
+                settingsVisited=screenSettingsVisited,notice=if(requirement==SetupRequirement.SCREEN)screenSettingsNotice else notice,
+                onHelp=if(requirement==SetupRequirement.SCREEN)({screenAccessHelp=true})else null,
+                onAlternate=if(requirement==SetupRequirement.ASSISTANT)({openAssistantSettingsFromUser(defaultApps=true)})else null);return
         }
         if(settings){
             BackHandler{settings=false}
-            SettingsPage("설정",onBack={settings=false}){
-                UserSettings({if(it==SetupRequirement.MICROPHONE)openMicrophonePreparation(PageLayout.SETTINGS)else settingsRequirement=it},{accessDetails=true},{reviewIntro=true},{participantSettings=true},researchMode,setup,screenConnected)
+            val scroll=rememberLazyListState()
+            SettingsPage("설정",onBack={settings=false},actions={LazyContentPager(scroll)}){
+                UserSettings({if(it==SetupRequirement.MICROPHONE)openMicrophonePreparation(PageLayout.SETTINGS)else settingsRequirement=it},{accessDetails=true},{reviewIntro=true},{participantSettings=true},researchMode,setup,screenConnected,scroll)
             };return
         }
         // Setup progress never owns navigation. Only an explicit in-app entry opens this page.
@@ -172,11 +199,11 @@ class MainActivity:ComponentActivity() {
             val close={ScreenSetupHelp.close();setupHelp=null;AppRuntime.setup.cancel()}
             if(requirement==SetupRequirement.SCREEN){
                 PermissionsOnboardingPage(permissions,setup.screen,screenConnected,microphoneState.status,screenUi,
-                    onSettings={settings=true},onScreenSetup={startSetupFromUser(screenOnly=true)},
+                    onSettings={settings=true},onScreenSetup={openScreenSettingsFromUser()},
                     onRequestMicrophone={requestMicrophoneFromUser()},
                     onMicrophoneSettings={if(!openMicrophoneSettingsFromUser())notice="앱 권한 화면을 열지 못했어요. 다시 눌러주세요."},
-                    onComplete={microphone.continueWithoutRecording();permissionVersion++;close()},onPrevious=close,
-                    microphoneRequestEnabled=nativeRequestReady,notice=notice)
+                    onComplete=close,onPrevious=close,
+                    microphoneRequestEnabled=nativeRequestReady,notice=screenSettingsNotice,screenOnly=true,onHelp={screenAccessHelp=true})
                 return
             }
             BackHandler{close()}
@@ -208,20 +235,21 @@ class MainActivity:ComponentActivity() {
                 onReviewComplete=if(editStudy)({editStudy=false;settings=true;participantSettings=true})else null,
                 microphoneStatus=microphoneState.status,onRequestMicrophone={requestMicrophoneFromUser()},
                 onMicrophoneSettings={openMicrophoneSettingsFromUser()},
-                onMicrophonePrepared={microphone.continueWithoutRecording();permissionVersion++},microphoneRequestEnabled=nativeRequestReady)
+                onMicrophonePrepared={microphone.continueWithoutRecording();permissionVersion++},microphoneRequestEnabled=nativeRequestReady,
+                onDirectScreenSetup={openScreenSettingsFromUser()},onScreenHelp={screenAccessHelp=true})
             return
         }
         if(!researchMode&&(initialSetupPage||!AppRuntime.screenConsentAccepted||!permissions.complete)){
             if(initialSetupPage){
                 PermissionsOnboardingPage(permissions,setup.screen,screenConnected,microphoneState.status,screenUi,
-                    onSettings={settings=true},onScreenSetup={startSetupFromUser(screenOnly=true)},
+                    onSettings={settings=true},onScreenSetup={openScreenSettingsFromUser()},
                     onRequestMicrophone={requestMicrophoneFromUser()},
                     onMicrophoneSettings={if(!openMicrophoneSettingsFromUser())notice="앱 권한 화면을 열지 못했어요. 다시 눌러주세요."},
-                    onComplete={microphone.continueWithoutRecording();permissionVersion++;initialSetupPage=false;notice=""},
+                    onComplete={initialSetupPage=false;notice=""},
                     onPrevious={ScreenSetupHelp.close();AppRuntime.setup.cancel();initialSetupPage=false},
-                    microphoneRequestEnabled=nativeRequestReady,notice=notice)
-            }else OnboardingPage(onSettings={settings=true},actions={JourneyActions("다음",{initialSetupPage=true})}){
-                IntroductionPreview(modifier=Modifier.fillMaxSize())
+                    microphoneRequestEnabled=nativeRequestReady,notice=screenSettingsNotice,screenOnly=true,onHelp={screenAccessHelp=true})
+            }else OnboardingPage(onSettings={settings=true},actions={JourneyActions("사용 준비하기",{initialSetupPage=true})}){
+                IntroductionOnboarding(modifier=Modifier.fillMaxSize())
             }
             return
         }
@@ -241,9 +269,9 @@ class MainActivity:ComponentActivity() {
         notice="설정에서 화면 안내를 켜주세요."
         return false
     }
-    @Composable private fun UserSettings(onRequirement:(SetupRequirement)->Unit,onInformation:()->Unit,onIntroduction:()->Unit,onParticipant:()->Unit,researchMode:Boolean,actual:SetupSnapshot,connected:Boolean) {
+    @Composable private fun UserSettings(onRequirement:(SetupRequirement)->Unit,onInformation:()->Unit,onIntroduction:()->Unit,onParticipant:()->Unit,researchMode:Boolean,actual:SetupSnapshot,connected:Boolean,scroll:LazyListState) {
         val enabled=actual.screen;val mic=actual.microphone;val chosen=actual.assistant
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
+        LazyColumn(state=scroll,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
             if(researchMode)settingsGroup("실험",first=true){
                 item{SettingsAction("실험 참여 정보",null,Glyph.SCIENCE,onParticipant)}
             }
@@ -283,6 +311,27 @@ class MainActivity:ComponentActivity() {
     }
     private fun requestMicrophoneFromUser(){if(microphoneActionAllowed())microphone.request()}
     private fun openMicrophoneSettingsFromUser()=microphoneActionAllowed()&&microphone.openSettings()
+    private fun openScreenSettingsFromUser(){
+        AppRuntime.acceptScreenConsent()
+        ScreenSetupHelp.close()
+        screenSettingsVisited=true
+        val destination=SetupPermissions.openDestination(this,SetupRequirement.SCREEN)
+        screenSettingsNotice=when(destination){
+            SettingsDestination.REQUESTED->""
+            SettingsDestination.SETTINGS_HOME->"설정의 검색창에서 ‘접근성’을 찾아주세요."
+            SettingsDestination.UNAVAILABLE->"설정 앱을 열고 검색창에서 ‘접근성’을 찾아주세요."
+        }
+        permissionVersion++
+    }
+    private fun openAssistantSettingsFromUser(defaultApps:Boolean=false){
+        val destination=if(defaultApps)SetupPermissions.openDefaultApps(this)else SetupPermissions.openDestination(this,SetupRequirement.ASSISTANT)
+        notice=when(destination){
+            SettingsDestination.REQUESTED->"찬찬히를 선택한 뒤 돌아오세요. 목록에 없으면 설정에서 ‘기본 앱’을 검색해보세요."
+            SettingsDestination.SETTINGS_HOME->"설정에서 ‘기본 앱’ 또는 ‘디지털 어시스턴트’를 검색해주세요."
+            SettingsDestination.UNAVAILABLE->"설정 앱에서 ‘기본 앱’ 또는 ‘디지털 어시스턴트’를 검색해주세요."
+        }
+        permissionVersion++
+    }
     /** User starts setup; the information page remains available from the body's link. */
     private fun startSetupFromUser(screenOnly:Boolean=false){
         permissionVersion++

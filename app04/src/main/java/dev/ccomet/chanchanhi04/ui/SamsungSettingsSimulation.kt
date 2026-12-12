@@ -32,9 +32,9 @@ internal object SamsungPreviewStyle{
 }
 @Composable internal fun SamsungHeader(title:String,root:Boolean=false){
     Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
-        if(!root){AppGlyph(Glyph.BACK,Modifier.size(24.dp),SamsungPreviewStyle.Ink);Spacer(Modifier.width(12.dp))}
+        if(!root){AppGlyph(Glyph.BACK,color=SamsungPreviewStyle.Ink);Spacer(Modifier.width(Foundation.IconGapDp.dp))}
         SamsungText(title,Modifier.weight(1f),size=24f,bold=true)
-        if(root)AppGlyph(Glyph.SEARCH,Modifier.size(24.dp),SamsungPreviewStyle.Ink)
+        if(root)AppGlyph(Glyph.SEARCH,color=SamsungPreviewStyle.Ink)
     }
 }
 @Composable internal fun SamsungGroup(content:@Composable ColumnScope.()->Unit){
@@ -43,7 +43,7 @@ internal object SamsungPreviewStyle{
 @Composable internal fun SamsungDivider(icon:Boolean=false){HorizontalDivider(Modifier.padding(start=if(icon)60.dp else 16.dp,end=16.dp),color=SamsungPreviewStyle.Divider)}
 @Composable internal fun SamsungRow(label:String,modifier:Modifier=Modifier,subtitle:String?=null,icon:Glyph?=null,iconColor:Color=SamsungPreviewStyle.Blue,toggle:Boolean?=null,pressed:Boolean=false){
     Row(modifier.fillMaxWidth().background(if(pressed)Color(Foundation.Selected)else Color.Transparent).heightIn(min=54.dp).padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
-        if(icon!=null){Box(Modifier.size(30.dp).background(iconColor,CircleShape),contentAlignment=Alignment.Center){AppGlyph(icon,Modifier.size(20.dp),Color.White)};Spacer(Modifier.width(14.dp))}
+        if(icon!=null){Box(Modifier.size(Foundation.EmphasisIconDp.dp).background(iconColor,CircleShape),contentAlignment=Alignment.Center){AppGlyph(icon,Modifier.size(Foundation.CompactIconDp.dp),Color.White)};Spacer(Modifier.width(Foundation.IconGapDp.dp))}
         Column(Modifier.weight(1f)){
             SamsungText(label)
             subtitle?.let{SamsungText(it,size=13f,color=SamsungPreviewStyle.Blue)}

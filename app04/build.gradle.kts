@@ -3,30 +3,6 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-// Only device/transport infrastructure is shared. No previous GuideEngine or plan code is compiled.
-abstract class PrepareInfrastructure : DefaultTask() {
-    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val source: DirectoryProperty
-    @get:OutputDirectory abstract val destination: DirectoryProperty
-    @get:javax.inject.Inject abstract val operations: FileSystemOperations
-    @TaskAction fun prepare() { operations.sync {
-    from(source) {
-        include("**/accessibility/AccessibilityNodeModel.kt", "**/accessibility/AccessibilityTreeParser.kt",
-            "**/accessibility/LocalInputRevisions.kt", "**/accessibility/PublicTimePickerRoles.kt",
-            "**/accessibility/RecipientResultBinding.kt", "**/guide/BridgeConnectionConfig.kt",
-            "**/guide/SubscriptionBridgeClient.kt", "**/guide/BridgeRequestFailure.kt",
-            "**/assistant/SpeechProviderResolver.kt",
-            "**/assistant/AplRecognitionService.kt")
-    }
-    into(destination)
-    } }
-}
-val prepareInfrastructure by tasks.registering(PrepareInfrastructure::class) {
-    source.set(layout.projectDirectory.dir("../app/src/main/java"))
-    destination.set(layout.buildDirectory.dir("generated/infrastructure"))
-}
-androidComponents.onVariants { variant ->
-    variant.sources.kotlin!!.addGeneratedSourceDirectory(prepareInfrastructure, PrepareInfrastructure::destination)
-}
 android {
     namespace = "dev.ccomet.chanchanhi04"
     compileSdk = 36
@@ -34,9 +10,11 @@ android {
         applicationId = "dev.ccomet.chanchanhi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 64
-        versionName = "0.4.60-dev"
+        versionCode = 66
+        versionName = "0.4.62"
         buildConfigField("boolean", "COMPACT_GUIDANCE", "true")
+        buildConfigField("boolean", "PAID_GUIDANCE", providers.gradleProperty("paidGuidance").map(String::toBoolean).orElse(false).get().toString())
+        buildConfigField("boolean", "HYBRID_GUIDANCE", providers.gradleProperty("hybridGuidance").map(String::toBoolean).orElse(false).get().toString())
         buildConfigField("boolean", "RESEARCH_BUILD", "true")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["sortProbeEnabled"] = providers.gradleProperty("sortProbe").orElse("false").get()
