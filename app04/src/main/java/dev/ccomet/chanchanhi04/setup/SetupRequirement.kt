@@ -9,7 +9,7 @@ enum class SetupRequirement(val title:String,val instruction:String){
     fun goal(appName:String)=when(this){
         SCREEN->"$appName 접근성 화면 안내를 켜도록 안내해주세요."
         MICROPHONE->"$appName 앱 안에서 마이크 사용 요청을 확인해주세요."
-        ASSISTANT->"설정에서 어시스턴트를 검색해 실제 설치된 $appName 앱을 기본 디지털 도우미로 선택하도록 안내해주세요. 검색은 경로 힌트이며 현재 화면에서 가능한 다음 한 행동은 AI가 실제 관측으로 판단합니다. 설정 첫 화면에서 시작하고, 이후 상세 항목은 사용자가 직접 누르도록 안내합니다. 이미 설정됐다면 OS 상태를 확인하고 다시 변경하지 마세요."
+        ASSISTANT->"현재 화면에서 실제 설치된 ‘$appName’ 앱을 기본 디지털 도우미로 선택하도록 안내해주세요. 앱 목록이 이미 열렸다면 거기서 이어가세요. 경로 힌트로 ‘기본 앱’ 안의 ‘디지털 어시스턴트 앱’ 또는 ‘기기 도우미 앱’을 참고하되 실제로 보이는 항목만 안내하세요. 다른 이름의 앱은 선택하지 말고 확인창에서의 동의는 사용자에게 맡기세요. 이미 설정됐다면 다시 변경하지 마세요."
     }
 }
 data class SetupSnapshot(val screen:Boolean,val microphone:Boolean,val assistant:Boolean){

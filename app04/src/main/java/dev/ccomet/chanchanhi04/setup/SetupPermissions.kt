@@ -32,7 +32,13 @@ object SetupPermissions{
     /** Resolve the platform destination rather than assuming a manufacturer's package or buttons. */
     fun settingsPackages(context:Context):Set<String> = (SetupRequirement.entries.flatMap{intents(context,it)}+
         listOf(Intent(Settings.ACTION_SETTINGS),Intent("android.settings.APP_SEARCH_SETTINGS"),Intent("android.intent.action.MANAGE_APP_PERMISSIONS").putExtra(Intent.EXTRA_PACKAGE_NAME,context.packageName)))
-        .mapNotNull{context.packageManager.resolveActivity(it,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo?.packageName}.toSet()
+        .mapNotNull{context.packageManager.resolveActivity(it,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo?.packageName}.toSet() +
+        // The exported settings activity can forward to a separate, system-owned role picker.
+        AssistantPicker.controllers.filter { pkg ->
+            try {
+                (context.packageManager.getApplicationInfo(pkg,0).flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM)!=0
+            } catch (_:PackageManager.NameNotFoundException) { false }
+        }
     /** Informational system package resolution only; it does not select a navigation action. */
     fun settingsCompanions(context:Context):Set<String>{
         val pm=context.packageManager;val owners=settingsPackages(context)

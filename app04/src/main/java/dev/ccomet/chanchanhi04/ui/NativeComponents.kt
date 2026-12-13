@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import android.graphics.text.LineBreaker
 import android.transition.Fade
 import android.transition.TransitionManager
 import android.util.TypedValue
@@ -25,15 +26,16 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private fun Context.dp(value:Int)=(resources.displayMetrics.density*value).toInt()
-enum class ActionStyle { PRIMARY, SECONDARY, TEXT, PAGE }
+enum class ActionStyle { PRIMARY, SECONDARY, TEXT, PAGE, GUIDE_CHROME }
 
 /** One native sheet surface for live guidance and the introduction's offline presentation. */
-fun nativeGuidancePanel(context:Context,paddingDp:Int=Foundation.PanelPaddingDp)=SpacedColumn(context).apply{
+fun nativeGuidancePanel(context:Context,paddingDp:Int=Foundation.GuidePanelPaddingDp)=SpacedColumn(context).apply{
     val padding=context.dp(paddingDp)
     setPadding(padding,padding,padding,padding)
-    background=GradientDrawable().apply{
-        setColor(Foundation.Surface);cornerRadius=context.dp(Foundation.SheetRadiusDp).toFloat()
-        setStroke(context.dp(Foundation.BorderDp).coerceAtLeast(1),Foundation.PanelBorder)
+    background=GradientDrawable(GradientDrawable.Orientation.TL_BR,
+        intArrayOf(Foundation.GuideSurfaceLight,Foundation.GuideSurfaceTint)).apply{
+        cornerRadius=context.dp(Foundation.SheetRadiusDp).toFloat()
+        setStroke(context.dp(Foundation.BorderDp).coerceAtLeast(1),Foundation.GuidePanelBorder)
     }
     elevation=context.dp(Foundation.PanelElevationDp).toFloat()
 }
@@ -53,7 +55,7 @@ class NativeGuidanceWindow(context:Context,val header:NativeSheetHeader,private 
     private val surface=LinearLayout(context).apply{
         orientation=LinearLayout.VERTICAL;background=content.background;elevation=content.elevation;clipToOutline=true
         setPadding(content.paddingLeft,0,content.paddingRight,content.paddingBottom)
-        if(android.os.Build.VERSION.SDK_INT>=28){outlineAmbientShadowColor=Foundation.PanelShadow;outlineSpotShadowColor=Foundation.PanelShadow}
+        if(android.os.Build.VERSION.SDK_INT>=28){outlineAmbientShadowColor=Foundation.GuidePanelShadow;outlineSpotShadowColor=Foundation.GuidePanelShadow}
     }
     private val previous=NativeActionButton(context,"앞부분 읽기",Glyph.BACK,ActionStyle.PAGE){pageBackward()}
     private val more=NativeActionButton(context,"설명 이어 읽기",Glyph.NEXT,ActionStyle.PAGE){pageForward()}
@@ -117,7 +119,13 @@ class NativeGuidanceWindow(context:Context,val header:NativeSheetHeader,private 
         scrollViewport.scrollTo(0,0)
     }
     internal fun thinkingSurface(enabled:Boolean){
-        (surface.background as? GradientDrawable)?.setColor(if(enabled)Foundation.ThinkingSurface else Foundation.Surface)
+        (surface.background as? GradientDrawable)?.colors=intArrayOf(
+            Foundation.GuideSurfaceLight,if(enabled)Foundation.ThinkingSurfaceTint else Foundation.GuideSurfaceTint)
+    }
+    internal fun animateEntrance(){
+        if(!ValueAnimator.areAnimatorsEnabled())return
+        surface.alpha=.7f
+        surface.animate().alpha(1f).setDuration(Foundation.GuideTransitionMs).start()
     }
     internal fun compactConfirmation(commands:Pair<NativeActionButton,NativeActionButton>?,
         toggle:NativeActionButton?=null,confirm:NativeActionButton?=null,collapsed:Boolean=false){
@@ -184,9 +192,18 @@ class NativeGuidanceWindow(context:Context,val header:NativeSheetHeader,private 
         surface.top+scrollViewport.bottom-scrollViewport.paddingBottom)
     fun headerBounds()=if(header.visibility==GONE)android.graphics.Rect() else
         android.graphics.Rect(surface.left+header.left,surface.top+header.top,surface.left+header.right,surface.top+header.bottom)
-    internal fun minimumConfirmationHeight():Int?=listOf(typingActions,footer).firstOrNull{it.visibility==View.VISIBLE&&it.height>0}?.let{
-        val reading=if(typingCollapsed)0 else context.dp(Foundation.HeaderTouchDp)
-        paddingTop+headerBounds().height()+reading+it.height+surface.paddingBottom+paddingBottom
+    internal fun minimumReadableHeight():Int{
+        val confirmation=listOf(typingActions,footer).firstOrNull{it.visibility==View.VISIBLE}?.measuredHeight?:0
+        val chrome=paddingTop+headerBounds().height()+confirmation+surface.paddingBottom+paddingBottom
+        if(typingCollapsed)return chrome
+        val instruction=content.getChildAt(0)
+        val textLayout=(instruction as? TextView)?.layout
+        val preview=if(textLayout!=null&&textLayout.lineCount>0){
+            textLayout.getLineBottom(minOf(2,textLayout.lineCount)-1)
+        }else instruction?.measuredHeight?:0
+        val navigation=if(content.measuredHeight>preview||compactCommands!=null)
+            maxOf(pager.measuredHeight,context.dp(Foundation.HeaderTouchDp)) else 0
+        return chrome+preview+navigation
     }
     /** Keep the instruction and primary action visible when secondary actions can scroll. */
     internal fun primaryActionBottom():Int?{
@@ -199,24 +216,32 @@ class NativeGuidanceWindow(context:Context,val header:NativeSheetHeader,private 
     }
 }
 
-fun nativeEndGuidanceButton(context:Context,action:()->Unit)=NativeActionButton(context,UiCopy.EndGuidance,Glyph.CLOSE,ActionStyle.SECONDARY,action)
+fun nativeEndGuidanceButton(context:Context,action:()->Unit)=NativeActionButton(context,UiCopy.EndGuidance,Glyph.CLOSE,ActionStyle.GUIDE_CHROME,action)
 
 private val emphasisTypeface:Typeface=if(android.os.Build.VERSION.SDK_INT>=28)
     Typeface.create(Typeface.SANS_SERIF,Foundation.EmphasisFontWeight,false)
 else Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
 
 /** The instruction carries the emphasis; action importance never changes button geometry. */
-fun nativeGuidanceMessage(context:Context,value:String):TextView=TextView(context).apply{
-    text=value;textSize=Foundation.GuideSp.toFloat();typeface=emphasisTypeface
+fun nativeGuidanceMessage(context:Context,value:String,compact:Boolean=false):TextView=TextView(context).apply{
+    text=value;textSize=(if(compact)Foundation.TextSp else Foundation.GuideSp).toFloat();typeface=emphasisTypeface
     setTextColor(Foundation.Ink);includeFontPadding=false;setLineSpacing(0f,Foundation.GuideLineSpacing)
+    // Inlined value 2 is also Layout.BREAK_STRATEGY_BALANCED on API 23–28.
+    @Suppress("InlinedApi")
+    breakStrategy=LineBreaker.BREAK_STRATEGY_BALANCED
     androidx.core.view.ViewCompat.setAccessibilityHeading(this,true)
 }
 
-internal fun nativeGuidanceStatus(context:Context,message:String)=nativeGuidanceMessage(context,message).apply{
+internal fun nativeGuidanceStatus(context:Context,message:String,compact:Boolean=false)=nativeGuidanceMessage(context,message,compact).apply{
     accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
 }
 
-internal fun nativeGuidancePraise(context:Context)=LinearLayout(context).apply{
+internal fun SpacedColumn.addRoutineReturn(message:String,ended:Boolean,compact:Boolean,onReturn:()->Unit) {
+    addView(if (ended) nativeGuidancePraise(context,compact,message) else nativeGuidanceMessage(context,message,compact))
+    addView(NativeActionButton(context,"찬찬히로 돌아가기",Glyph.NEXT,ActionStyle.PRIMARY,onReturn))
+}
+
+internal fun nativeGuidancePraise(context:Context,compact:Boolean=false,message:String=dev.ccomet.chanchanhi04.agent.GuidancePraise)=LinearLayout(context).apply{
     orientation=LinearLayout.HORIZONTAL
     gravity=Gravity.CENTER_VERTICAL
     val size=context.dp(Foundation.EmphasisIconDp)
@@ -224,7 +249,7 @@ internal fun nativeGuidancePraise(context:Context)=LinearLayout(context).apply{
         setImageDrawable(symbolDrawable(context,Glyph.CHECK,size))
         importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
     },LinearLayout.LayoutParams(size,size).apply{marginEnd=context.dp(Foundation.IconGapDp)})
-    addView(nativeGuidanceStatus(context,dev.ccomet.chanchanhi04.agent.GuidancePraise),
+    addView(nativeGuidanceStatus(context,message,compact),
         LinearLayout.LayoutParams(0,android.view.ViewGroup.LayoutParams.WRAP_CONTENT,1f))
 }
 
@@ -232,38 +257,47 @@ internal fun nativeGuidancePraise(context:Context)=LinearLayout(context).apply{
 class NativeActionButton(context:Context,val label:String,val glyph:Glyph,val style:ActionStyle=ActionStyle.SECONDARY,action:()->Unit):LinearLayout(context){
     private val icon=ImageView(context)
     private val caption=TextView(context)
+    private val guideChrome=style==ActionStyle.GUIDE_CHROME
     private var compactCaption=style==ActionStyle.PAGE
     init{
         orientation=HORIZONTAL
         gravity=if(style==ActionStyle.TEXT)Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
         isClickable=true;isFocusable=true;importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_YES
         val paging=style==ActionStyle.PAGE
-        minimumHeight=context.dp(if(paging)Foundation.HeaderTouchDp else Foundation.TouchDp)
-        val padding=context.dp(if(paging)Foundation.HeadingGapDp else Foundation.ActionHorizontalPaddingDp)
-        val vertical=context.dp(if(paging)Foundation.BorderDp else Foundation.ActionVerticalPaddingDp)
+        minimumHeight=context.dp(if(paging||guideChrome)Foundation.HeaderTouchDp else Foundation.TouchDp)
+        val padding=context.dp(if(paging)Foundation.HeadingGapDp else if(guideChrome)Foundation.GapDp else Foundation.ActionHorizontalPaddingDp)
+        val vertical=context.dp(if(paging||guideChrome)Foundation.BorderDp else Foundation.ActionVerticalPaddingDp)
         setPadding(padding,vertical,padding,vertical)
-        val contentColor=when(style){ActionStyle.PRIMARY->Foundation.Surface;ActionStyle.SECONDARY->Foundation.Green;ActionStyle.TEXT,ActionStyle.PAGE->Foundation.Ink}
-        val iconSize=context.dp(if(paging)Foundation.CompactIconDp else Foundation.IconDp)
+        val contentColor=when(style){ActionStyle.PRIMARY->Foundation.Surface;ActionStyle.SECONDARY->Foundation.Green;else->Foundation.Ink}
+        val iconSize=context.dp(if(paging||guideChrome)Foundation.CompactIconDp else Foundation.IconDp)
         icon.importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
         icon.setImageDrawable(symbolDrawable(context,glyph,iconSize,contentColor))
         addView(icon,LayoutParams(iconSize,iconSize).apply{marginEnd=context.dp(Foundation.IconGapDp)})
-        caption.text=label;caption.textSize=(if(paging)Foundation.SecondaryTextSp else Foundation.ActionSp).toFloat();caption.typeface=emphasisTypeface
+        caption.text=label;caption.textSize=(if(paging||guideChrome)Foundation.SecondaryTextSp else Foundation.ActionSp).toFloat();caption.typeface=emphasisTypeface
         caption.includeFontPadding=false;caption.gravity=Gravity.CENTER;caption.importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
-        if(paging)caption.setSingleLine(true) else TextViewCompat.setLineHeight(caption,TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+        if(paging||guideChrome)caption.setSingleLine(true) else TextViewCompat.setLineHeight(caption,TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
             Foundation.ActionLineSp.toFloat(),resources.displayMetrics).roundToInt())
         val ink=ink(contentColor)
         caption.setTextColor(ink);caption.isDuplicateParentStateEnabled=true;icon.imageTintList=ink;icon.isDuplicateParentStateEnabled=true
         addView(caption,LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.WRAP_CONTENT))
         val states=StateListDrawable().apply{
-            addState(intArrayOf(-android.R.attr.state_enabled),surface(Foundation.Disabled,false))
-            addState(intArrayOf(android.R.attr.state_focused),surface(if(style==ActionStyle.PRIMARY)Foundation.Green else Foundation.Selected,true))
-            addState(intArrayOf(),surface(when(style){ActionStyle.PRIMARY->Foundation.Green;ActionStyle.TEXT,ActionStyle.PAGE->Color.TRANSPARENT;else->Foundation.Surface},style==ActionStyle.SECONDARY))
+            addState(intArrayOf(-android.R.attr.state_enabled),surface(Foundation.OverlayDisabled,false))
+            addState(intArrayOf(android.R.attr.state_focused),surface(when(style){
+                ActionStyle.PRIMARY->Foundation.OverlayPrimary
+                ActionStyle.GUIDE_CHROME->Foundation.GuideSurfaceLight
+                else->Foundation.OverlayFieldFocused
+            },true))
+            addState(intArrayOf(),surface(when(style){
+                ActionStyle.PRIMARY->Foundation.OverlayPrimary
+                ActionStyle.TEXT,ActionStyle.PAGE->Color.TRANSPARENT
+                ActionStyle.GUIDE_CHROME->Foundation.GuideCommandSurface
+                ActionStyle.SECONDARY->Foundation.OverlayField
+            },style==ActionStyle.SECONDARY||guideChrome))
         }
         background=RippleDrawable(ColorStateList.valueOf(if(style==ActionStyle.PRIMARY)0x33FFFFFF else 0x2214532D),states,null)
         setOnClickListener{action()}
     }
     private fun ink(color:Int)=ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(Foundation.Muted,color))
-    internal fun contentColor(color:Int){val tint=ink(color);caption.setTextColor(tint);icon.imageTintList=tint}
     internal fun fitCompactCaption(){
         compactCaption=true
         caption.setSingleLine(true)
@@ -273,9 +307,9 @@ class NativeActionButton(context:Context,val label:String,val glyph:Glyph,val st
         setPadding(horizontal,0,horizontal,0)
     }
     internal fun showIconOnly(value:Boolean,compact:Boolean=false){
-        val padding=context.dp(if(compact)Foundation.HeadingGapDp else Foundation.ActionHorizontalPaddingDp)
+        val padding=context.dp(if(compact)Foundation.HeadingGapDp else if(guideChrome)Foundation.GapDp else Foundation.ActionHorizontalPaddingDp)
         if(paddingLeft!=padding)setPadding(padding,paddingTop,padding,paddingBottom)
-        val height=context.dp(if(compact)Foundation.HeaderTouchDp else Foundation.TouchDp)
+        val height=context.dp(if(compact||guideChrome)Foundation.HeaderTouchDp else Foundation.TouchDp)
         if(minimumHeight!=height)minimumHeight=height
         val visibility=if(value)GONE else VISIBLE
         if(caption.visibility==visibility)return
@@ -296,10 +330,14 @@ class NativeActionButton(context:Context,val label:String,val glyph:Glyph,val st
         }
         super.onMeasure(widthMeasureSpec,heightMeasureSpec)
     }
-    private fun surface(color:Int,border:Boolean)=GradientDrawable().apply{setColor(color);cornerRadius=context.dp(Foundation.ButtonRadiusDp).toFloat();if(border)setStroke(context.dp(Foundation.BorderDp).coerceAtLeast(1),Foundation.Outline)}
+    private fun surface(color:Int,border:Boolean)=GradientDrawable().apply{
+        setColor(color)
+        cornerRadius=context.dp(if(guideChrome)Foundation.GuideCommandRadiusDp else Foundation.ButtonRadiusDp).toFloat()
+        if(border)setStroke(context.dp(Foundation.BorderDp).coerceAtLeast(1),if(guideChrome&&color==Foundation.GuideCommandSurface)Foundation.GuidePanelBorder else Foundation.Outline)
+    }
     /** Measure labels at the actual system font scale before deciding between two columns and a stack. */
     fun comfortableWidth():Int=ceil(caption.paint.measureText(label)).toInt()+
-        paddingLeft+paddingRight+context.dp(Foundation.IconDp)+context.dp(Foundation.IconGapDp)
+        paddingLeft+paddingRight+icon.layoutParams.width+context.dp(Foundation.IconGapDp)
     override fun getAccessibilityClassName():CharSequence="android.widget.Button"
     override fun onInitializeAccessibilityNodeInfo(info:AccessibilityNodeInfo){super.onInitializeAccessibilityNodeInfo(info);info.text=label;info.isClickable=true}
 }
@@ -329,7 +367,11 @@ fun nativeTextInput(context:Context,label:String):EditText=EditText(context).app
         minHeight=context.dp(Foundation.TouchDp);maxLines=4;includeFontPadding=false;setPadding(context.dp(16),context.dp(14),context.dp(16),context.dp(14))
         backgroundTintList=null
         background=StateListDrawable().apply{
-            fun field(focused:Boolean)=GradientDrawable().apply{setColor(Foundation.Surface);cornerRadius=context.dp(16).toFloat();setStroke(context.dp(if(focused)2 else 1).coerceAtLeast(1),if(focused)Foundation.Green else Foundation.Outline)}
+            fun field(focused:Boolean)=GradientDrawable().apply{
+                setColor(if(focused)Foundation.OverlayFieldFocused else Foundation.OverlayField)
+                cornerRadius=context.dp(16).toFloat()
+                setStroke(context.dp(if(focused)2 else 1).coerceAtLeast(1),if(focused)Foundation.Green else Foundation.Outline)
+            }
             addState(intArrayOf(android.R.attr.state_focused),field(true));addState(intArrayOf(),field(false))
         }
 }

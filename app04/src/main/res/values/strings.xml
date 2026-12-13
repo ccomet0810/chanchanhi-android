@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">찬찬히</string>
     <string name="accessibility_name">! ✨ 찬찬히 화면 안내 ✨ !</string>
-    <string name="accessibility_description">화면의 항목을 읽고 필요한 행동을 강조와 음성으로 안내합니다. 사용자가 직접 조작합니다. 화면 이미지는 이미지 확인을 허용한 경우에만 AI에 전달합니다.</string>
+    <string name="accessibility_description">화면 항목을 읽고 누를 곳을 안내합니다. 조작은 사용자가 직접 합니다. 글자를 읽지 못하면 화면을 자동으로 캡처해 휴대폰에서만 누를 곳을 찾습니다. 이때 캡처한 화면은 저장하거나 전송하지 않습니다.</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#246747</item>

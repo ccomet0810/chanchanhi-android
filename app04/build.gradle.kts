@@ -5,19 +5,33 @@ plugins {
 
 android {
     namespace = "dev.ccomet.chanchanhi04"
+    if (providers.gradleProperty("testPractice").orNull == "true") testBuildType = "practice"
     compileSdk = 36
     defaultConfig {
         applicationId = "dev.ccomet.chanchanhi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 66
-        versionName = "0.4.62"
+        versionCode = 78
+        versionName = "0.4.74"
         buildConfigField("boolean", "COMPACT_GUIDANCE", "true")
+        buildConfigField("boolean", "DIRECT_NAVIGATION", providers.gradleProperty("directNavigation").map(String::toBoolean).orElse(true).get().toString())
+        buildConfigField("boolean", "COMPACT_FIRST_CLOUD", providers.gradleProperty("compactFirstCloud").map(String::toBoolean).orElse(true).get().toString())
         buildConfigField("boolean", "PAID_GUIDANCE", providers.gradleProperty("paidGuidance").map(String::toBoolean).orElse(false).get().toString())
         buildConfigField("boolean", "HYBRID_GUIDANCE", providers.gradleProperty("hybridGuidance").map(String::toBoolean).orElse(false).get().toString())
         buildConfigField("boolean", "RESEARCH_BUILD", "true")
+        buildConfigField("boolean", "NAMED_PARTICIPANTS", "true")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["sortProbeEnabled"] = providers.gradleProperty("sortProbe").orElse("false").get()
+    }
+    buildTypes {
+        create("practice") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".practice"
+            versionNameSuffix = "-practice"
+            buildConfigField("boolean", "RESEARCH_BUILD", "false")
+            buildConfigField("boolean", "NAMED_PARTICIPANTS", "false")
+            matchingFallbacks += "debug"
+        }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildFeatures { compose = true; buildConfig = true }

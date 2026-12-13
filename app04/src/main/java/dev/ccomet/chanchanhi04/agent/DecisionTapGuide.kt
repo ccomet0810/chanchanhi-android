@@ -18,8 +18,17 @@ internal object DecisionTapGuide {
 
     data class Choice(val bytes: ByteArray, val targets: Map<String, Element>)
 
+    fun isSafeTapCandidate(node: Element): Boolean {
+        val name = label(node)
+        return node.visible && node.enabled && node.clickable && !node.bounds.isEmpty && !node.editable &&
+            !node.scrollable && node.checked == null && node.value == null && name.isNotBlank() && name.length <= 60 &&
+            !consequential.containsMatchIn(name)
+    }
+
     fun prepare(request: AgentRequest): Choice? {
         val screen = request.screen
+        // Outside the intended app the next action may be open_app, which this tap-only model cannot select.
+        if (request.resolvedGoalPackage != null && request.resolvedGoalPackage != screen.packageName) return null
         if (!screen.complete || screen.omitted != 0 || request.image != null || request.plan.isNotEmpty() ||
             request.userAnswers.isNotEmpty() || request.lastModelError != null || request.omittedExchanges != 0) return null
         val previous = request.history.lastOrNull()
@@ -33,14 +42,15 @@ internal object DecisionTapGuide {
         val labels = controls.groupingBy { label(it) }.eachCount()
         val targets = controls.filter {
             val name = label(it)
-            name.isNotBlank() && name.length <= 60 && labels[name] == 1 &&
-                !it.scrollable && it.checked == null && it.value == null && !consequential.containsMatchIn(name) &&
+            isSafeTapCandidate(it) && labels[name] == 1 &&
                 Grounding.resolve(screen, screen, it.id) != null
         }.associateBy { "node_${it.id}" }
         if (targets.isEmpty()) return null
 
         val input = JSONObject()
             .put("goal", request.goal)
+            .putOpt("resolvedGoal", request.resolvedGoal)
+            .putOpt("resolvedGoalPackage", request.resolvedGoalPackage)
             .put("visibleLabels", JSONArray(visible.map(::label).filter(String::isNotBlank).distinct().take(40).map { it.take(100) }))
         request.taskContext?.let { input.put("deviceSetupFacts", it) }
         previous?.call?.instruction?.let { input.put("lastObservedAction", it) }

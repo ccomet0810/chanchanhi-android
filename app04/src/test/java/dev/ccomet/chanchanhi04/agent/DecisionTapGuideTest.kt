@@ -21,6 +21,47 @@ class DecisionTapGuideTest {
         emptyList(), 0, null,
     )
 
+    @Test fun directNavigationUnderstandsExplicitUniqueControlsAcrossApps() {
+        for ((label, goal) in listOf("글자 크기와 스타일" to "글자 크기와 스타일을 열어줘",
+            "이용 안내" to "이 화면에서 ‘이용 안내’ 메뉴를 눌러 주세요.", "도시 목록" to "도시 목록 열기",
+            "화면 크게/작게" to "화면 크게/작게 버튼을 눌러줘")) {
+            val first = request(button(1, label), button(2, "도움말")).copy(goal = goal)
+            val call = checkNotNull(DirectNavigation.guide(first))
+            assertEquals(1, call.nodeId)
+            assertEquals(Action.TAP, call.action)
+            assertEquals(first.screen.id, call.snapshotId)
+        }
+        val row = button(1, "재생 목록 · 항목 3개").copy(role = "LinearLayout")
+        val heading = button(8, "재생 목록").copy(path = "0/1/0", clickable = false, role = "TextView", resource = "android:id/title")
+        val namedRow = request(row, heading).copy(goal = "재생 목록을 열어줘")
+        assertEquals(1, DirectNavigation.guide(namedRow)?.nodeId)
+        assertNull(DirectNavigation.guide(request(row).copy(goal = namedRow.goal)))
+        val toggle = heading.copy(id = 9, path = "0/1/1", role = "Switch", checked = 0)
+        assertNull(DirectNavigation.guide(request(row, heading, toggle).copy(goal = namedRow.goal)))
+    }
+
+    @Test fun directNavigationDelegatesAmbiguitySensitiveControlsAndLaterTurns() {
+        val first = request(button(1, "이용 안내")).copy(goal = "이용 안내를 열어줘")
+        for (goal in listOf("이용 안내는 열지 말아줘", "이용 안내를 열고 설정 바꿔줘", "안내 열어줘", "도와줘",
+            "이용 안내를 열지 말고 고객 센터를 열어줘", "이용 안내 또는 다른 메뉴를 눌러줘")) {
+            assertNull(goal, DirectNavigation.guide(first.copy(goal = goal)))
+        }
+        val duplicate = request(button(1, "이용 안내"), button(2, "이용 안내")).copy(goal = first.goal)
+        assertNull(DirectNavigation.guide(duplicate))
+        val edit = button(2, "입력").copy(editable = true)
+        assertNull(DirectNavigation.guide(request(button(1, "이용 안내"), edit).copy(goal = first.goal)))
+        for (title in listOf("계정 해제", "삭제", "결제", "허용", "확인", "새 비밀번호", "계속", "적용", "승인", "완료", "사용 중지", "전화번호")) {
+            assertNull(title, DirectNavigation.guide(request(button(1, title)).copy(goal = "$title 버튼을 눌러줘")))
+        }
+        for (item in listOf(first.copy(screen = first.screen.copy(complete = false)),
+            first.copy(screen = first.screen.copy(packageName = "com.example.banking")),
+            first.copy(screen = first.screen.copy(privateRegions = listOf(NodeBounds(0,0,30,30)))),
+            first.copy(taskContext = "기기 권한 확인"), first.copy(omittedExchanges = 2),
+            first.copy(history = listOf(Exchange(ToolCall("prior", Tool.OBSERVE, "확인"), ToolResult("prior", "observed", "읽음")))))) {
+            assertNull(DirectNavigation.guide(item))
+        }
+    }
+
     private fun response(choice: String = "node_1", confidence: Double = .96, runnerUp: Double = .03): JSONObject {
         val scores = JSONArray()
             .put(JSONObject().put("value", "node_1").put("probability", .97))

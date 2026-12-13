@@ -25,12 +25,18 @@ class DeviceLoopTest {
         ui {AppRuntime.initialize(instrumentation.targetContext)}
         ui {AppRuntime.loop.stop()}
         if(AppRuntime.service == null) {
-            fun shell(command:String) {automation.executeShellCommand(command).use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { input -> input.readBytes() } }}
-            // Instrumentation force-stops the target at startup; rebind only on the test emulator.
-            shell("settings put secure enabled_accessibility_services null")
-            Thread.sleep(500)
-            shell("settings put secure enabled_accessibility_services dev.ccomet.chanchanhi04/dev.ccomet.chanchanhi04.platform.ScreenService")
-            shell("settings put secure accessibility_enabled 1")
+            fun shell(command:String)=automation.executeShellCommand(command).use {
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { input -> input.readBytes().toString(Charsets.UTF_8).trim() }
+            }
+            val component=instrumentation.targetContext.packageName+"/dev.ccomet.chanchanhi04.platform.ScreenService"
+            val enabled=shell("settings get secure enabled_accessibility_services")
+            // Restore the existing grant list after rebinding the already approved test service.
+            check(component in enabled.split(':')){"Enable the test app's screen service before running this test"}
+            try{
+                val others=enabled.split(':').filter{it!=component}.joinToString(":").ifEmpty{"null"}
+                shell("settings put secure enabled_accessibility_services $others")
+                Thread.sleep(500)
+            }finally{shell("settings put secure enabled_accessibility_services $enabled")}
         }
         instrumentation.context.startActivity(Intent(instrumentation.context,PublicFixtureActivity::class.java).putExtra("dynamic",dynamic).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         await("0.4 접근성 서비스 연결 필요") {AppRuntime.initialized && AppRuntime.service != null}
@@ -103,7 +109,9 @@ class DeviceLoopTest {
         Thread.sleep(700)
         val image=kotlinx.coroutines.runBlocking {kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {AppRuntime.service!!.capture()} }
         assertTrue(image.imageWidth in 1..1280);assertTrue(image.imageHeight in 1..1280)
-        assertEquals(720,image.observation.width);assertEquals(1280,image.observation.height)
+        val metrics=instrumentation.targetContext.resources.displayMetrics
+        assertEquals(metrics.widthPixels,image.observation.width)
+        assertEquals(metrics.heightPixels,image.observation.height)
         assertTrue(android.util.Base64.decode(image.base64,android.util.Base64.DEFAULT).size<=122880)
         assertEquals(Phase.QUESTION,AppRuntime.loop.state.value.phase)
         ui {AppRuntime.loop.stop()}

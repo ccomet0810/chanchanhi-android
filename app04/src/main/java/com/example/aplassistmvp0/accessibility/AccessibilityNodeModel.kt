@@ -59,6 +59,8 @@ data class AccessibilityNodeModel(
     val paneTitle: String? = null,
     // In-process equality token for a draft and a message bubble. Never encode or persist it.
     internal val localMessageKey: Long? = null,
+    // Set only from the original factory glyph string. Never serialize this local evidence.
+    internal val localFactoryGlyphSample: Boolean = false,
 ) {
     /** 클릭 행 자체에 글자가 없어도 가까운 자식의 글자를 목록 이름으로 사용한다. */
     val displayLabel: String
@@ -89,6 +91,16 @@ internal object PublicNodeRoleLabels {
     }
     private val closeResources = setOf("close", "btnclose", "buttonclose", "ivclose", "imgclose", "imageclose",
         "popupclose", "btnpopupclose", "closepopup", "btnclosepopup", "dialogclose", "btndialogclose", "icclose", "closebutton", "closebtn")
+}
+
+/** Factory-owned, read-only Samsung typography example. Exact equality precedes identifier redaction. */
+internal object SamsungFontSymbols {
+    const val PACKAGE = "com.android.settings"
+    const val RESOURCE = "com.android.settings:id/text_preview_symbol_text_view"
+    const val GLYPHS = "1234567890!@#%&*()_+-="
+    val redacted: String = AccessibilityNodePrivacy.redactIdentifiers(GLYPHS)
+    fun nativeMatch(packageName: String?, resource: String?, className: String?, text: CharSequence?) =
+        packageName == PACKAGE && resource == RESOURCE && className == "android.widget.TextView" && GLYPHS.contentEquals(text)
 }
 
 /** 앱이 공개한 리소스 이름으로 확인할 수 있는 미리보기만 보수적으로 가린다. */
@@ -149,8 +161,7 @@ object AccessibilityNodePrivacy {
     fun isSensitivePreviewResource(resourceName: String?, publicText: String? = null): Boolean {
         // Framework AlertDialog also calls its notice 'message'. Only these exact public
         // opt-out labels are exempt; arbitrary dialog messages and conversation previews stay hidden.
-        if (resourceName == "android:id/message" && publicText != null && publicText.length <= 80 &&
-            publicText.lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() } in PUBLIC_POPUP_NOTICES) return false
+        if (resourceName == "android:id/message" && isPublicPopupNotice(publicText)) return false
         val name = resourceName?.substringAfterLast('/')?.lowercase(java.util.Locale.ROOT) ?: return false
         // Observed on a real Samsung device. The whole row can aggregate preview/contact
         // text in contentDescription, so masking only the leaf text is insufficient.
@@ -161,6 +172,9 @@ object AccessibilityNodePrivacy {
     private val SAMSUNG_PRIVATE_CONTENT = setOf("card_view_list_item", "text_content", "list_avatar_name",
         "suggest_app_bar_sub_title", "list_item_content_container", "composer_title_layout", "composer_title",
         "container_contact_list_item_content", "contact_list_item_main", "contact_list_item_sub")
+
+    fun isPublicPopupNotice(text: String?): Boolean = text != null && text.length <= 80 &&
+        text.lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() } in PUBLIC_POPUP_NOTICES
 
     private val PUBLIC_POPUP_NOTICES = setOf("오늘하루보지않기", "오늘보지않기", "오늘은그만보기", "오늘하루그만보기",
         "다시보지않기", "다시보지않음", "하루동안표시하지않음", "오늘하루표시하지않음",

@@ -23,7 +23,9 @@ object GestureMapping {
     fun resolve(action:Action?,target:NodeBounds?,width:Int,height:Int,path:List<Int>?=null):GestureCue? {
         if(action==null||width<=1||height<=1)return null
         if(action in setOf(Action.NOTIFICATIONS,Action.QUICK_SETTINGS)){
-            val x=width*.5f;return GestureCue("swipe_down",ContactPoint(x,1f),ContactPoint(x,height*.28f),false)
+            // Split panels open quick settings from the top right.
+            val x=width * (if(action==Action.QUICK_SETTINGS) .85f else .5f)
+            return GestureCue("swipe_down",ContactPoint(x,1f),ContactPoint(x,height*.28f),false)
         }
         val b=visibleBounds(target,width,height)?:return null
         if(!pathValid(action,path,b,width,height))return null

@@ -43,6 +43,8 @@ object AgentJson {
         .put("goal", value.goal).put("plan", array(value.plan)).put("screen", encode(value.screen))
         .put("userAnswers",array(value.userAnswers))
         .put("taskContext",encode(value.taskContext))
+        .putOpt("resolvedGoal", value.resolvedGoal)
+        .putOpt("resolvedGoalPackage", value.resolvedGoalPackage)
         .put("history", array(value.history)).put("omittedExchanges", value.omittedExchanges)
         .put("lastModelError",encode(value.lastModelError))
         .put("image", value.image?.let { JSONObject().put("snapshotId", it.observation.id)

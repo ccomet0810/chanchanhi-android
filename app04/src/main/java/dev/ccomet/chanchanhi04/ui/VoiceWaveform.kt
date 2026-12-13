@@ -9,18 +9,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-/** Shared by real speech input and the permission-free introductory simulation. */
-@Composable fun VoiceWaveform(levels:List<Float>,smoothing:Boolean=true,description:String="음성 크기 파형",gain:Float=1f){
-    val animated=levels.map{if(smoothing)animateFloatAsState(it,tween(AssistantMotion.LevelMs),label="voice-level").value else it}
-    Canvas(Modifier.fillMaxWidth().height(72.dp).semantics{contentDescription=description}){
-        if(animated.isEmpty())return@Canvas
-        val spacing=size.width/animated.size;val stroke=minOf(8.dp.toPx(),spacing*.55f)
-        animated.forEachIndexed{i,level->val height=6.dp.toPx()+level.coerceIn(0f,1f)*gain.coerceIn(0f,1f)*(size.height-12.dp.toPx())
-            drawLine(Color(Foundation.Green),Offset(spacing*(i+.5f),size.height/2-height/2),Offset(spacing*(i+.5f),size.height/2+height/2),stroke,StrokeCap.Round)
+/** Stationary bars respond to recent sound level without replaying a moving history. */
+@Composable fun VoiceWaveform(levels:List<Float>,smoothing:Boolean=true,gain:Float=1f){
+    val mean=if(levels.isEmpty())0f else levels.takeLast(5).average().toFloat()
+    val target=((mean-.14f)/.86f).coerceIn(0f,1f)*gain.coerceIn(0f,1f)
+    val level=if(smoothing)animateFloatAsState(target,tween(180),label="voice-level").value else target
+    Canvas(Modifier.size(width=22.dp,height=20.dp)){
+        val stroke=2.5.dp.toPx()
+        for(index in 0..2){
+            val x=size.width*(index+1)/4
+            val height=(if(index==1)6.dp else 4.dp).toPx()+level*(if(index==1)10.dp else 7.dp).toPx()
+            drawLine(Color(Foundation.Green),Offset(x,(size.height-height)/2),Offset(x,(size.height+height)/2),stroke,StrokeCap.Round)
         }
     }
 }

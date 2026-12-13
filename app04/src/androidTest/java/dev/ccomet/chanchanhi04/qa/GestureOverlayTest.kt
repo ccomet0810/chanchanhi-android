@@ -143,6 +143,13 @@ class GestureOverlayTest {
             fun captureTyping(name:String){
                 automation.takeScreenshot()?.let{b->File(context.getExternalFilesDir(null),"gesture-checks/$name.png").apply{parentFile?.mkdirs()}.outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}
             }
+            fun guideWindowBounds():android.graphics.Rect?{
+                val title="${context.getString(dev.ccomet.chanchanhi04.R.string.app_name)} 안내"
+                val window=automation.windows.firstOrNull{
+                    it.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY&&it.title?.toString()==title
+                }?:return null
+                return android.graphics.Rect().also(window::getBoundsInScreen)
+            }
             await("The keyboard layout must expose one of its reading actions"){
                 buttonBounds("안내 보기")!=null||buttonBounds("설명 이어 읽기")!=null
             }
@@ -167,12 +174,22 @@ class GestureOverlayTest {
             }
             Thread.sleep(300)
             assertNull("The first page has no previous content",buttonBounds("앞부분 읽기"))
+            await("Reading and confirmation controls must settle into separate rows"){
+                val reading=buttonBounds("설명 이어 읽기")
+                val confirm=buttonBounds("입력했어요")
+                reading!=null&&confirm!=null&&reading.bottom<=confirm.top
+            }
             val confirmation=checkNotNull(buttonBounds("입력했어요"))
             val ime=android.graphics.Rect().also(automation.windows.first{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}::getBoundsInScreen)
             assertTrue("Confirmation must be fully visible above keyboard: $confirmation, keyboard: $ime",
                 confirmation.bottom<=ime.top&&confirmation.height()>=(if(compact)Foundation.HeaderTouchDp else Foundation.TouchDp)*context.resources.displayMetrics.density-1)
+            await("The rendered guide window must leave both the keyboard and the editor clear"){
+                val window=guideWindowBounds()
+                window!=null&&window.bottom<=ime.top&&
+                    (window.bottom<=editor.bounds.top||window.top>=editor.bounds.bottom)
+            }
             captureTyping("overlay-typing")
-            val more=checkNotNull(buttonBounds("설명 이어 읽기"));assertTrue(more.bottom<=confirmation.top)
+            val more=checkNotNull(buttonBounds("설명 이어 읽기"))
             shell("input tap ${more.centerX()} ${more.centerY()}")
             try{await("Description must advance while confirmation stays in place"){
                 val scroll=service.overlayDiagnostics()["viewport"] as? Map<*,*>
@@ -186,7 +203,24 @@ class GestureOverlayTest {
                 shell("input tap ${collapse.centerX()} ${collapse.centerY()}")
                 await("The compact bar must show the editor again"){service.overlayDiagnostics()["typingCollapsed"]==true&&buttonBounds("안내 보기")!=null}
             }
-            assertEquals(Phase.STOPPED,AppRuntime.loop.state.value.phase);shell("input keyevent 4")
+            assertEquals(Phase.STOPPED,AppRuntime.loop.state.value.phase)
+            shell("input keyevent 4")
+            try{
+                await("Closing the keyboard must redock the guide below the former IME top, clear of the target"){
+                    val layout=service.overlayDiagnostics()
+                    val window=guideWindowBounds()
+                    val safeBottom=layout["safeBottom"] as Int
+                    layout["imeVisible"]==false&&layout["anchor"]=="bottom"&&window!=null&&
+                        automation.windows.none{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}&&
+                        window.bottom>ime.top&&abs(window.bottom-safeBottom)<=context.resources.displayMetrics.density*8&&
+                        (window.bottom<=editor.bounds.top||window.top>=editor.bounds.bottom)
+                }
+            }catch(error:IllegalStateException){
+                captureTyping("overlay-redock-failure")
+                throw IllegalStateException("${error.message}: ${service.overlayDiagnostics()}, window=${guideWindowBounds()}, editor=${editor.bounds}, keyboard=$ime",error)
+            }
+            Thread.sleep(250) // Capture after the keyboard's last frame has been composited.
+            captureTyping("overlay-keyboard-closed")
             ui{service.render(AgentState(phase=Phase.PAUSED))};assertEquals(false,service.overlayDiagnostics()["highlightAttached"])
         }finally{
             ui{service.render(AgentState());AppRuntime.loop.stop()}

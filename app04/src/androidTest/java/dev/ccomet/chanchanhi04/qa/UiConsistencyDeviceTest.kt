@@ -168,6 +168,9 @@ class UiConsistencyDeviceTest{
                 // Accessibility bounds can lag a Compose frame when density/layout direction changes.
                 Thread.sleep(250)
                 val content=body.get();val title=bounds(current.title);val density=context.resources.displayMetrics.density
+                if (current.title == longTitle && current.scale == 2f) {
+                    assertTrue("Long titles must wrap at twice the font size", title.height() > Foundation.HeaderTouchDp * density * 1.5f)
+                }
                 val back=if(current.back)bounds("뒤로가기")else null
                 val settings=if(current.settings)bounds("설정")else null
                 for(button in listOfNotNull(back,settings)){

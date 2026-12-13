@@ -1,5 +1,6 @@
 package dev.ccomet.chanchanhi04.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -18,11 +19,16 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.ccomet.chanchanhi04.R
 import kotlinx.coroutines.launch
 
 /** Navigation belongs to the journey, not to the permission being displayed. */
@@ -34,48 +40,68 @@ enum class PageLayout { ONBOARDING, SETTINGS }
 @Composable fun OnboardingPage(onSettings:(()->Unit)?=null,actions:(@Composable ()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
     AppPage("찬찬히",onSettings=onSettings,actions=actions,content=content)
 }
-@Composable fun SettingsPage(title:String,onBack:(()->Unit)?=null,actions:(@Composable ()->Unit)?=null,content:@Composable ColumnScope.()->Unit){
-    AppPage(title,onBack=onBack,actions=actions,content=content)
+@Composable fun SettingsPage(title:String,onBack:(()->Unit)?=null,actions:(@Composable ()->Unit)?=null,
+    compact:Boolean=false,content:@Composable ColumnScope.()->Unit){
+    if(compact)CompactSettingsTheme{AppPage(title,onBack=onBack,actions=actions,compactHeader=true,content=content)}
+    else AppPage(title,onBack=onBack,actions=actions,content=content)
 }
-@Composable fun PreparationPage(layout:PageLayout,title:String,onBack:(()->Unit)?,actions:@Composable ()->Unit,content:@Composable ColumnScope.()->Unit){
+@Composable fun PreparationPage(layout:PageLayout,title:String,onBack:(()->Unit)?,actions:@Composable ()->Unit,
+    compact:Boolean=false,content:@Composable ColumnScope.()->Unit){
     if(layout==PageLayout.ONBOARDING)OnboardingPage(actions=actions,content=content)
-    else SettingsPage(title,onBack,actions,content)
+    else SettingsPage(title,onBack,actions,compact,content)
 }
 
 /** One safe-area owner, one header, one bottom action area on every application page. */
 @Composable fun AppPage(title:String,onBack:(()->Unit)?=null,onSettings:(()->Unit)?=null,
-    actions:(@Composable ()->Unit)?=null,showHeader:Boolean=true,content:@Composable ColumnScope.()->Unit){
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime))
-         ){
-        if(showHeader)AppHeader(title,onBack,onSettings)
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal=Foundation.PagePaddingDp.dp).padding(top=Foundation.ContentTopDp.dp).clipToBounds(),content=content)
-        if(actions!=null)Box(Modifier.fillMaxWidth().padding(horizontal=Foundation.PagePaddingDp.dp).padding(top=Foundation.GapDp.dp,bottom=8.dp)){actions()}
+    actions:(@Composable ()->Unit)?=null,showHeader:Boolean=true,compactHeader:Boolean=false,content:@Composable ColumnScope.()->Unit){
+    val pageWidth=if(compactHeader)Modifier.widthIn(max=Foundation.MaxWidthDp.dp) else Modifier
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime)),
+        horizontalAlignment=Alignment.CenterHorizontally){
+        if(showHeader)AppHeader(title,onBack,onSettings,compactHeader)
+        Column(pageWidth.weight(1f).fillMaxWidth().padding(horizontal=Foundation.PagePaddingDp.dp).padding(top=Foundation.ContentTopDp.dp).clipToBounds(),content=content)
+        if(actions!=null)Box(pageWidth.fillMaxWidth().padding(horizontal=Foundation.PagePaddingDp.dp).padding(top=Foundation.GapDp.dp,bottom=8.dp)){actions()}
     }
 }
 
-// Material 3 1.4 supplies 4dp slot padding and a 12dp minimum title start.
-// Adapt its slots, rather than moving/clipping the whole bar or shrinking touch targets.
-private val MaterialHeaderSlotInset=4.dp
-private val MaterialHeaderTitleStart=12.dp
+/** Keep the drawn lettering scalable and expose the same heading to screen readers. */
+@Composable internal fun BrandTitle(compact: Boolean) {
+    val name = stringResource(R.string.app_name)
+    val height = with(LocalDensity.current) { (if (compact) 30.sp else 36.sp).toDp() }
+    Image(
+        painterResource(R.drawable.ic_brand_title),
+        contentDescription = null,
+        alignment = Alignment.CenterStart,
+        modifier = Modifier.size(height * (451f / 144f), height).semantics {
+            heading()
+            text = AnnotatedString(name)
+        }
+    )
+}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable fun AppHeader(title:String,onBack:(()->Unit)?=null,onSettings:(()->Unit)?=null){
-    val buttonEdge=(Foundation.PagePaddingDp.dp-MaterialHeaderSlotInset).coerceAtLeast(0.dp)
-    val titleGap=Foundation.HeaderTitleGapDp.dp
-    // With no navigation button Material measures a 4dp slot, then places the title at 12dp.
-    // Account for that extra 8dp at the other end so long titles still clear the action slot.
-    val titleEnd=titleGap+if(onBack==null)MaterialHeaderTitleStart-MaterialHeaderSlotInset else 0.dp
-    TopAppBar(
-        title={Text(title,style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis,
-            modifier=Modifier.padding(start=if(onBack!=null)titleGap else 0.dp,end=titleEnd,top=Foundation.HeadingGapDp.dp,bottom=Foundation.HeadingGapDp.dp).semantics{heading()})},
-        navigationIcon={if(onBack!=null)Box(Modifier.padding(start=buttonEdge)){
-            HeaderIconButton("뒤로가기",Glyph.BACK,onBack)
-        }},
-        actions={if(onSettings!=null)Box(Modifier.padding(end=buttonEdge)){
-            HeaderIconButton("설정",Glyph.SETTINGS,onSettings)
-        }},
-        windowInsets=WindowInsets(0,0,0,0),
-        colors=TopAppBarDefaults.topAppBarColors(containerColor=MaterialTheme.colorScheme.background))
+/** The text determines the bar height when the user's font size wraps a title. */
+@Composable fun AppHeader(title: String, onBack: (() -> Unit)? = null, onSettings: (() -> Unit)? = null, compact:Boolean=false) {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        val headerWidth=if(compact)Modifier.widthIn(max=Foundation.MaxWidthDp.dp) else Modifier
+        Row(
+            headerWidth.fillMaxWidth().heightIn(min = if(compact)56.dp else 64.dp).padding(horizontal = Foundation.PagePaddingDp.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onBack != null){
+                if(compact)CompactIconAction("뒤로가기",Glyph.BACK,onBack)else HeaderIconButton("뒤로가기", Glyph.BACK, onBack)
+            }
+            Box(Modifier.weight(1f).padding(end = if (onSettings != null) Foundation.GapDp.dp else 0.dp)) {
+                if (title == stringResource(R.string.app_name)) BrandTitle(compact)
+                else Text(
+                    title,
+                    modifier = Modifier.padding(vertical = Foundation.HeadingGapDp.dp).semantics { heading() },
+                    style = if(compact)MaterialTheme.typography.titleMedium.copy(fontSize=18.sp,lineHeight=24.sp) else MaterialTheme.typography.titleMedium
+                )
+            }
+            if (onSettings != null){
+                if(compact)CompactIconAction("설정",Glyph.SETTINGS,onSettings)else HeaderIconButton("설정", Glyph.SETTINGS, onSettings)
+            }
+        }
+    }
 }
 
 @Composable private fun HeaderIconButton(label:String,glyph:Glyph,onClick:()->Unit){

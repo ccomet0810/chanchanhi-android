@@ -12,8 +12,9 @@ enum class Tool { OBSERVE, CAPTURE_SCREEN, LIST_APPS, UPDATE_PLAN, OPEN_APP, GUI
 enum class Action { TAP, DOUBLE_TAP, LONG_PRESS, SWIPE_UP, SWIPE_DOWN, SWIPE_LEFT, SWIPE_RIGHT, DRAG, HOLD_DRAG, ZOOM_IN, ZOOM_OUT, INPUT, ADJUST, BACK, HOME, NOTIFICATIONS, QUICK_SETTINGS }
 data class PlanStep(val step: String, val status: String)
 data class AppEntry(val packageName: String, val label: String)
-/** Replay-only metadata. An accessibility name is not necessarily visible ink. */
-data class ElementDisplay(val text: String?, val description: String?, val parentPath: String?)
+/** Local display metadata. An accessibility name is not necessarily visible ink. */
+data class ElementDisplay(val text: String?, val description: String?, val parentPath: String?, val heading: Boolean = false,
+    internal val localFactoryGlyphSample: Boolean = false)
 data class Element(
     val id: Int, val path: String, val resource: String?, val role: String, val label: String,
     val bounds: NodeBounds, val enabled: Boolean, val visible: Boolean, val clickable: Boolean,
@@ -34,6 +35,8 @@ fun Observation.sameContent(other:Observation?):Boolean = other!=null && package
     windowId==other.windowId && width==other.width && height==other.height && complete==other.complete &&
     omitted==other.omitted && elements==other.elements
 data class ScreenImage(val observation: Observation, val base64: String, val imageWidth: Int, val imageHeight: Int, val mime: String = "image/jpeg")
+/** Attached by the app after selecting a runner. Never parsed from model output or serialized into model input. */
+enum class GuideSource { LOCAL_TARGET, DECISIONS, MODEL, ASSISTANT_PICKER, GALLERY_ROUTINE }
 data class ToolCall(
     val callId: String, val tool: Tool, val summary: String, val snapshotId: Long? = null,
     val nodeId: Int? = null, val region: NodeBounds? = null, val action: Action? = null,
@@ -43,6 +46,7 @@ data class ToolCall(
     val packageName: String? = null,
     /** Optional screen-normalized (0..1000) contact path, never screenshot pixels. */
     val gesturePath: List<Int>? = null,
+    val guideSource: GuideSource? = null,
 )
 data class ToolResult(val callId: String, val status: String, val detail: String, val observation: Observation? = null,
                       val apps: List<AppEntry> = emptyList(), val answer: String? = null)
@@ -51,7 +55,8 @@ data class UserAnswer(val question: String, val answer: String)
 data class AgentRequest(val goal: String, val plan: List<PlanStep>, val screen: Observation,
                         val history: List<Exchange>, val omittedExchanges: Int, val image: ScreenImage?, val lastModelError: String? = null,
                         val userAnswers: List<UserAnswer> = emptyList(), val taskContext:String? = null,
-                        val sessionId: String? = null)
+                        val sessionId: String? = null, val resolvedGoal: String? = null,
+                        val resolvedGoalPackage: String? = null)
 class ModelOutputFailure(val reason: String) : IllegalStateException("AI 답변 형식을 다시 확인하고 있어요.")
 class ObservationUnavailable(val reason:String):IllegalStateException("이 화면의 정보를 읽을 수 없어요. 설정을 마친 뒤 다시 확인해주세요.")
 
@@ -60,6 +65,9 @@ data class AgentState(
     val message: String = "무엇을 도와드릴까요?", val plan: List<PlanStep> = emptyList(),
     val pending: ToolCall? = null, val screen: Observation? = null,
     val target: NodeBounds? = null, val turns: Int = 0, val stepFeedback: StepFeedback? = null,
+    val readIssue: String? = null,
+    /** Return control to the participant without submitting a task result. */
+    val routineReturn: Boolean = false,
 )
 internal fun AgentState.thinkingMessage():String=when(stepFeedback){
     StepFeedback.PRAISE->GuidancePraise
@@ -67,18 +75,22 @@ internal fun AgentState.thinkingMessage():String=when(stepFeedback){
     null->GuidanceThinking
 }
 data class UserInteraction(val serial: Long, val packageName: String, val windowId: Int,
-                           val path: String?, val resource: String?, val kind: String)
+                           val path: String?, val resource: String?, val kind: String,
+                           val unidentifiedClick: Boolean = false, val clickAgeMs: Long = 0)
 
 interface AgentModel { suspend fun next(request: AgentRequest): ToolCall }
 interface DevicePort {
     suspend fun observe(): Observation
     suspend fun capture(): ScreenImage
     fun installedApps(): List<AppEntry>
+    fun systemFontScale(): Float? = null
+    fun defaultCameraPackage(): String? = null
     fun render(state: AgentState)
     fun speak(message: String)
     fun stopSpeech()
     fun observationRecovery(failure:ObservationUnavailable,lastScreen:Observation?):String? = null
     val imagesAllowed: Boolean
+    fun canFindTextLocally(goal: String, screen: Observation): Boolean = false
 }
 interface SessionRecorder {
     fun begin(sessionId: String, goal: String)
@@ -100,6 +112,21 @@ object Grounding {
                 it.checked == source.checked && it.selected == source.selected && it.value == source.value && it.state == source.state &&
                 (source.resource != null || it.path == source.path)
         }.singleOrNull()
+    }
+
+    /** A result citation identifies a row in a particular observation, even if sibling rows
+     * share its resource and redacted label. Only use the cited row while that entire tree is current. */
+    fun confirmsResult(original: Observation, latest: Observation, ids: List<Int>): Boolean {
+        if (!original.complete || ids.isEmpty()) return false
+        val unchanged = original.omitted == 0 && latest.id >= original.id &&
+            original.epoch == latest.epoch && original.visualGeneration == latest.visualGeneration &&
+            original.sameContent(latest)
+        return ids.all { id ->
+            if (unchanged) {
+                latest.elements.singleOrNull { it.id == id }
+                    ?.let { it.visible && it.enabled && !it.bounds.isEmpty } == true
+            } else resolve(original, latest, id) != null
+        }
     }
     fun regionValid(image: ScreenImage?, basis: Observation, latest: Observation, region: NodeBounds): Boolean =
         image != null && image.observation.packageName == basis.packageName && image.observation.windowId == basis.windowId &&

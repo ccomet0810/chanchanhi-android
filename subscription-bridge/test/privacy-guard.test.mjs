@@ -15,13 +15,14 @@ test('Decisions scans user text and visible labels in choice descriptions', () =
 const request = content => ({ input: [{ role: 'user', content }] });
 
 test('masked tokens and ordinary screen text pass through', () => {
-  for (const text of ['{"goal":"[이름1]에게 문자 보내기"}', '알람 7:30 설정', '2026-11-23 오후 3시', '[0,0,1080,2340]', '1,234,000원'])
+  for (const text of ['{"goal":"[이름1]에게 문자 보내기"}', '알람 7:30 설정', '2026-11-23 오후 3시', '[0,0,1080,2340]', '1,234,000원', '주문번호 123456', '인증번호 받기', 'verification code is [인증코드1]'])
     assert.equal(findRawPii([text]), null, text);
 });
 
 test('raw phone, email, resident number and card number are blocked', () => {
   assert.equal(findRawPii(['010-1234-5678로 전화']), 'phone');
   assert.equal(findRawPii(['mail me: a.b@example.com']), 'email');
+  assert.equal(findRawPii(['Your verification code is 583472']), 'auth_code');
   assert.equal(findRawPii(['900101-1234567']), 'resident_id');
   assert.equal(findRawPii(['4111 1111 1111 1111']), 'card');
   assert.throws(() => assertNoRawPii(request('{"goal":"01012345678에게 문자"}')), e => e.code === 'privacy_blocked' && e.status === 422);

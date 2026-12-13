@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class VoicePhase { STARTING, LISTENING, PROCESSING, REVIEW, ERROR, TEXT, CLOSED }
+internal const val NoSpeechMessage="말씀을 듣지 못했어요."
 data class VoiceState(val phase:VoicePhase=VoicePhase.STARTING,val text:String="",val message:String="",val levels:List<Float> = List(22){0f})
 interface VoiceEngine {
     interface Events {
@@ -38,7 +39,7 @@ class VoiceCapture(private val factory:()->VoiceEngine,private val now:()->Long)
                 override fun partial(text:String){if(valid() && text.isNotBlank())mutable.value=state.value.copy(text=text.take(2000))}
                 override fun ended(){if(valid()){deadline=now()+12000;mutable.value=state.value.copy(phase=VoicePhase.PROCESSING)}}
                 override fun result(text:String){if(!valid())return
-                    if(text.isBlank()){fail("말씀을 듣지 못했어요.");return}
+                    if(text.isBlank()){fail(NoSpeechMessage);return}
                     val answer=text.trim().take(2000);release();mutable.value=state.value.copy(phase=VoicePhase.REVIEW,text=answer)
                 }
                 override fun error(message:String){if(valid())fail(message)}

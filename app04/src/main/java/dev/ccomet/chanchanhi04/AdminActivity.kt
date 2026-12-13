@@ -39,6 +39,7 @@ class AdminActivity:ComponentActivity() {
     private var page by mutableStateOf(Page.HOME)
     private var gateVersion by mutableIntStateOf(0)
     private var notice by mutableStateOf("")
+    private val compactMode by lazy{InterfaceMode.read(this)==InterfaceMode.COMPACT}
     // Opening the document picker locks this activity. This one-use grant authorizes only the selected export.
     private data class ExportPermit(val name:String,val expires:Long)
     private var exportPermit:ExportPermit?=null
@@ -89,8 +90,8 @@ class AdminActivity:ComponentActivity() {
         val status by access.state.collectAsState()
         BackHandler {if(!status.unlocked || page==Page.HOME)finish()else page=Page.HOME}
         if(!status.unlocked){key(gateVersion){PinGate()};return}
-        AppPage(when(page){Page.HOME->"관리자 모드";Page.LOGS->"안내 기록";Page.CONNECTION->"AI 연결 설정";Page.RESEARCH->"테스트 기록 연결"},
-            onBack={if(page==Page.HOME){access.lock();finish()}else page=Page.HOME}){
+        SettingsPage(when(page){Page.HOME->"관리자 모드";Page.LOGS->"안내 기록";Page.CONNECTION->"AI 연결 설정";Page.RESEARCH->"테스트 기록 연결"},
+            onBack={if(page==Page.HOME){access.lock();finish()}else page=Page.HOME},compact=compactMode){
             when(page){Page.HOME->AdminHome();Page.LOGS->Logs();Page.CONNECTION->Connection();Page.RESEARCH->Research()}
         }
     }
@@ -100,18 +101,18 @@ class AdminActivity:ComponentActivity() {
         var failed by remember {mutableStateOf(false)}
         var remaining by remember {mutableLongStateOf(access.remainingSeconds())}
         LaunchedEffect(Unit){while(true){remaining=access.remainingSeconds();delay(500)}}
-        AppPage("관리자 모드",onBack={access.lock();finish()},actions={
-            LargeAction(if(busy)"확인 중" else "관리자 모드 열기",Glyph.LOCK,{
+        SettingsPage("관리자 모드",onBack={access.lock();finish()},compact=compactMode,actions={
+            SettingsPageAction(if(busy)"확인 중" else "관리자 모드 열기",Glyph.LOCK,{
                 val entered=pin.toCharArray();pin="";busy=true
                 work.launch {
                     val accepted=withContext(Dispatchers.Default){runCatching{access.verify(entered)}.getOrDefault(false)}
                     failed=!accepted;busy=false;remaining=access.remainingSeconds()
                 }
-            },enabled=pin.isNotBlank() && !busy && remaining==0L)
+            },compactMode,enabled=pin.isNotBlank() && !busy && remaining==0L)
         }){
             BoxWithConstraints(Modifier.fillMaxSize()){
                 Column(Modifier.fillMaxWidth().heightIn(min=maxHeight).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(16.dp,Alignment.CenterVertically)){
+                    verticalArrangement=Arrangement.spacedBy(16.dp,if(compactMode)Alignment.Top else Alignment.CenterVertically)){
                     Text("기록과 연결을 관리해요.",style=MaterialTheme.typography.bodyLarge)
                     OutlinedTextField(pin,{pin=it.take(128);failed=false},label={Text("비밀번호")},
                         modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=!busy&&remaining==0L,
@@ -223,6 +224,7 @@ class AdminActivity:ComponentActivity() {
                     val scope=getSharedPreferences(ReviewAdminPolicy.PREFERENCES,MODE_PRIVATE)
                     check(scope.edit().remove(ReviewAdminPolicy.HASH_KEY).commit())
                     store.save(next)
+                    AppRuntime.connectionSettingsChanged()
                     check(scope.edit().putString(ReviewAdminPolicy.HASH_KEY,ReviewAdminPolicy.hashBridgeToken(next.pairingToken)).commit())
                     current=next;token="";result="저장했어요.";enforceReviewScope()
                 }.onFailure{result=it.message ?: "연결 설정을 확인해주세요."}

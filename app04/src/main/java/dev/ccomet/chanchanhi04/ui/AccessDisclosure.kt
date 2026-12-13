@@ -9,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+internal const val LOCAL_CAPTURE_NOTICE =
+    "글자를 읽지 못하면 화면을 자동으로 캡처해 휴대폰 안에서만 누를 곳을 찾아요. 이때 캡처한 화면은 저장하거나 보내지 않아요."
+
 /** The detailed information remains in the scrollable body's link, outside fixed navigation. */
 @Composable fun SetupAccessActions(next:String,onNext:()->Unit,onPrevious:(()->Unit)?=null)=JourneyActions(next,onNext,onPrevious=onPrevious)
 
@@ -18,12 +21,14 @@ import androidx.compose.ui.unit.dp
 }
 
 /** Read-only page, available offline and before accessibility or disclosure consent. */
-@Composable fun AccessDetailsScreen(onBack:()->Unit){
+@Composable fun AccessDetailsScreen(compact:Boolean=false,onBack:()->Unit){
     val context=LocalContext.current
     val policy=remember{context.assets.open("privacy-policy.txt").bufferedReader().use{it.readText()}}
-    AppPage("화면 정보 처리 안내",onBack){
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(20.dp),contentPadding=PaddingValues(bottom=20.dp)){
-            item{Text("찬찬히는 안내 중 다른 앱의 화면 글자, 버튼 정보와 위치, 현재 앱과 필요한 앱 목록을 접근성 기능으로 읽어요. 휴대폰에서 확인한 개인 내용을 먼저 가린 뒤 AI 연결 서버(ccomet.dev 및 OpenAI)에 보내 다음 동작을 안내해요. 감지되지 않은 개인 내용은 남을 수 있어요. 화면 이미지는 별도 동의하고 켠 경우에만 사용해요. 연구 참여에 동의한 기록은 운영자의 연구 서버에도 보관해요.")}
+    SettingsPage("화면 정보 처리 안내",onBack,compact=compact){
+        val gap=if(compact)CompactLayout.SectionGap else 20.dp
+        LazyColumn(verticalArrangement=Arrangement.spacedBy(gap),contentPadding=PaddingValues(bottom=gap)){
+            item{Text("안내 중에는 접근성 기능으로 다른 앱의 화면 글자와 버튼 위치, 현재 앱과 필요한 앱 목록을 읽어요. $LOCAL_CAPTURE_NOTICE")}
+            item{Text("접근성 기능으로 읽은 글자와 버튼 정보는 감지한 개인정보를 가린 뒤 ccomet.dev와 OpenAI에 보내요. 일부 개인정보가 남을 수 있어요. 연구 참여에 동의한 기록은 연구 서버에도 보관해요.")}
             item{Text("찬찬히가 대신 누르거나 입력하지 않으며 사용자가 직접 조작해요. 언제든 안내를 종료하거나 Android 설정에서 화면 안내를 끌 수 있어요.")}
             item{Text("개인정보처리방침",style=MaterialTheme.typography.titleLarge)}
             item{Text(policy)}

@@ -46,6 +46,7 @@ class PrivacyGateway(private val modelDetector: PiiDetector? = null, private val
         val texts = LinkedHashSet<String>()
         fun collect(s: String?) { if (!s.isNullOrBlank()) texts += s }
         collect(request.goal); collect(request.taskContext)
+        collect(request.resolvedGoal); collect(request.resolvedGoalPackage)
         request.plan.forEach { collect(it.step) }
         request.userAnswers.forEach { collect(it.question); collect(it.answer) }
         for (x in request.history) {
@@ -121,14 +122,15 @@ class PrivacyGateway(private val modelDetector: PiiDetector? = null, private val
         if (image != null && image.observation.id != screen.id) observation(image.observation)
         val out = request.copy(goal = sanitize(request.goal)!!, plan = plan(request.plan), screen = screen, history = history,
             userAnswers = request.userAnswers.map { UserAnswer(sanitize(it.question)!!, sanitize(it.answer)!!) },
-            taskContext = sanitize(request.taskContext), image = image)
+            taskContext = sanitize(request.taskContext), resolvedGoal = sanitize(request.resolvedGoal),
+            resolvedGoalPackage = sanitize(request.resolvedGoalPackage), image = image)
         val report = ProtectionReport(counts, hiddenMessages, sensitive, request.image != null && image == null, list.size, detectMs, (clock() - began) / 1e6)
         return ProtectedRequest(out, privateNodes, report)
     }
 
     companion object {
         private val SENSITIVE_DIGITS = Regex("(?<![\\d\\[가-힣])\\d[\\d,.]{3,}\\d(?![\\d\\]])|(?<![\\d\\[])\\d{4,}(?![\\d\\]])")
-        private val STRICT = setOf(PiiKind.EMAIL, PiiKind.RESIDENT_ID, PiiKind.CARD, PiiKind.PHONE)
+        private val STRICT = setOf(PiiKind.EMAIL, PiiKind.RESIDENT_ID, PiiKind.CARD, PiiKind.PHONE, PiiKind.AUTH_CODE)
 
         /** (5) 보내기 직전 최종 JSON에 형식이 뚜렷한 개인정보가 남아 있으면 보내지 않는다. */
         fun assertClean(encodedContext: String) {

@@ -1,6 +1,7 @@
 package com.example.aplassistmvp0.guide
 
 import android.content.Context
+import dev.ccomet.chanchanhi04.platform.FirstGuideTiming
 import dev.ccomet.chanchanhi04.agent.*
 import dev.ccomet.chanchanhi04.privacy.LocalPrivacyShield
 import dev.ccomet.chanchanhi04.privacy.PrivacyGateway
@@ -15,11 +16,14 @@ import org.json.JSONObject
 internal class V04Model(
     context: Context,
     private val hybrid: Boolean = dev.ccomet.chanchanhi04.BuildConfig.HYBRID_GUIDANCE,
+    private val directNavigation: Boolean = dev.ccomet.chanchanhi04.BuildConfig.DIRECT_NAVIGATION,
+    private val compactFirstCloud: Boolean = dev.ccomet.chanchanhi04.BuildConfig.COMPACT_FIRST_CLOUD,
     private val traceFactory:()->((String,Any?)->Unit) = {{_,_->}},
 ) : AgentModel {
     private val app = context.applicationContext as android.app.Application
     private val store = BridgeConnectionStore(app)
     private val bridge = SubscriptionBridgeClient(store)
+    private val decisionRoute = DecisionRouteAvailability(android.os.SystemClock::elapsedRealtime)
     private val privacy = LocalPrivacyShield()
     private val compact = dev.ccomet.chanchanhi04.BuildConfig.COMPACT_GUIDANCE
     private val paid = dev.ccomet.chanchanhi04.BuildConfig.PAID_GUIDANCE && !hybrid
@@ -29,30 +33,51 @@ internal class V04Model(
     fun preparePrivacy() = privacy.prepare()
 
     override suspend fun next(request: AgentRequest): ToolCall {
+      FirstGuideTiming.checkSettingsFixture(request)
       val trace=traceFactory()
       return withContext(Dispatchers.IO) {
+        FirstGuideTiming.mark(request.sessionId, "privacy_start")
         val vault = privacy.vaultFor(request)
         val shielded = privacy.protect(request, vault, trace)
+        FirstGuideTiming.mark(request.sessionId, "privacy_end")
+        if (directNavigation) {
+            DirectNavigation.guide(shielded)?.let { call ->
+                FirstGuideTiming.mark(request.sessionId, "local_target")
+                trace("local_target", mapOf("action" to "tap"))
+                return@withContext privacy.restore(call.copy(guideSource=GuideSource.LOCAL_TARGET), vault)
+            }
+        }
         val config = dev.ccomet.chanchanhi04.setup.AutomaticAiConnection.ensure(app)
-        if (hybrid && request.image == null && !ScreenPrivacyPolicy.isSensitiveApp(request.screen.packageName)) {
+        FirstGuideTiming.mark(request.sessionId, "connected")
+        if (hybrid && request.image == null && !ScreenPrivacyPolicy.isSensitiveApp(request.screen.packageName) &&
+            decisionRoute.canAttempt(config)) {
             val choice = DecisionTapGuide.prepare(shielded)
             if (choice != null) {
                 PrivacyGateway.assertClean(choice.bytes.toString(Charsets.UTF_8))
                 val began = android.os.SystemClock.elapsedRealtime()
+                FirstGuideTiming.mark(request.sessionId, "decision_start")
                 val response = try {
-                    withTimeoutOrNull(4_000) { bridge.execute(config, choice.bytes, subscription=false, timeoutMs=4_000) }
+                    withTimeoutOrNull(4_000) {
+                        trace("guidance_dispatch",mapOf("source" to "decisions","snapshotId" to request.screen.id))
+                        bridge.execute(config, choice.bytes, subscription=false, timeoutMs=4_000)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (failure: BridgeRequestFailure) {
+                    if (!decisionRoute.allowFallback(config, failure)) throw failure
+                    null
                 } catch (_: IllegalStateException) {
                     null
                 }
+                FirstGuideTiming.mark(request.sessionId, if (response == null) "decision_miss" else "decision_end",
+                    response?.optJSONObject("apl")?.optLong("upstreamMs", -1))
                 val call = response?.let {
                     DecisionTapGuide.guide(shielded,choice,it) { label -> "‘$label’을 눌러주세요." }
                 }
                 trace("decision_tap",mapOf("result" to if(call!=null)"selected" else "fallback",
                     "elapsedMs" to android.os.SystemClock.elapsedRealtime()-began,
                     "serverTiming" to response?.optJSONObject("apl")))
-                if (call != null) return@withContext privacy.restore(call, vault)
+                if (call != null) return@withContext privacy.restore(call.copy(guideSource=GuideSource.DECISIONS), vault)
             } else {
                 trace("decision_tap",mapOf("result" to "ineligible"))
             }
@@ -60,18 +85,23 @@ internal class V04Model(
         val building=android.os.SystemClock.elapsedRealtime()
         val capabilities=dev.ccomet.chanchanhi04.setup.SetupPermissions.read(app)
         val environment="\n제품이 확인한 현재 찬찬히 상태: 앱 이름=${app.getString(dev.ccomet.chanchanhi04.R.string.app_name)}, package=${app.packageName}, 화면 안내=${capabilities.screen}, 마이크=${capabilities.microphone}, 기본 디지털 도우미=${capabilities.assistant}. 이미 허용된 설정은 끄거나 다시 선택시키지 않는다."
-        val packet=ModelPackets.build(shielded,schema,(if(compact) COMPACT_INSTRUCTIONS else INSTRUCTIONS)+environment,guidanceModel,formatName)
+        val packet = ModelPackets.build(shielded, schema,
+            (if (compact) COMPACT_INSTRUCTIONS else INSTRUCTIONS) + environment, guidanceModel, formatName,
+            compactFirstCloud = compact && compactFirstCloud)
         PrivacyGateway.assertClean(packet.context.toString())
         trace("model_request",packet.context)
         trace("model_transport",mapOf("payloadBytes" to packet.bytes.size,"hasImage" to (shielded.image!=null),
             "packetBuildMs" to (android.os.SystemClock.elapsedRealtime()-building),"packetBuildPasses" to packet.buildPasses,"format" to formatName))
         val began=android.os.SystemClock.elapsedRealtime()
+        FirstGuideTiming.mark(request.sessionId, "model_start")
+        trace("guidance_dispatch",mapOf("source" to "model","snapshotId" to request.screen.id))
         val response = try { bridge.execute(config, packet.bytes) }
         catch(rejected: BridgeRequestFailure) {
             trace("model_error",mapOf("httpStatus" to rejected.status,"code" to rejected.code))
             if(rejected.code in setOf("invalid_model_result","invalid_guidance_v04_result","guidance_v04_metadata","guidance_v04_content","guidance_v04_json")) throw ModelOutputFailure(rejected.code!!)
             throw rejected
         }
+        FirstGuideTiming.mark(request.sessionId, "model_end", response.optJSONObject("apl")?.optLong("upstreamMs", -1))
         if (paid) check(response.optString("billingMode") == "paid_api") { "유료 AI 응답을 확인하지 못했어요." }
         trace("model_response",JSONObject().put("elapsedMs",android.os.SystemClock.elapsedRealtime()-began)
             .put("model",response.optString("model")).put("usage",response.optJSONObject("usage"))
@@ -85,7 +115,7 @@ internal class V04Model(
         val decoded=try {AgentJson.call(JSONObject(parts.single().getString("text")))}
             catch(_:IllegalArgumentException){throw ModelOutputFailure("invalid_tool_shape")}
             catch(_:org.json.JSONException){throw ModelOutputFailure("invalid_tool_shape")}
-        privacy.restore(decoded, vault).also { call ->
+        privacy.restore(decoded.copy(guideSource=GuideSource.MODEL), vault).also { call ->
             if(call.nodeId != null && call.nodeId !in packet.visibleNodeIds ||
                 call.evidenceNodeIds.any { id -> id !in packet.visibleNodeIds }) throw ModelOutputFailure("unobserved_node_reference")
             // A clipped request cannot establish a complete observation in the execution layer.

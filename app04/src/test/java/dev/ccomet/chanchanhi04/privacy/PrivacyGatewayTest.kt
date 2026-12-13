@@ -81,6 +81,19 @@ class PrivacyGatewayTest {
         assertFalse(ScreenPrivacyPolicy.isSensitiveApp("com.android.settings"))
     }
 
+    @Test fun labeledOneTimeCodesAreHiddenInOrdinaryApps() {
+        val code = "583472"
+        val regular = screen("com.example.shop", node(1, "인증번호는 [$code]입니다"), node(2, "주문번호 123456"), node(3, "인증번호 받기"))
+        val result = PrivacyGateway().protect(request("주문 확인", regular), PseudonymVault())
+        assertEquals("인증번호는 [[인증코드1]]입니다", result.request.screen.elements.first().label)
+        assertEquals(setOf(1), result.privateNodes[regular.id])
+        assertFalse(json(result.request).contains(code))
+        assertEquals("주문번호 123456", result.request.screen.elements[1].label)
+        assertEquals("인증번호 받기", result.request.screen.elements[2].label)
+        assertThrows(PrivacyBlocked::class.java) { PrivacyGateway.assertClean("Your verification code is $code") }
+        PrivacyGateway.assertClean(json(result.request))
+    }
+
     @Test fun moneyIsKeptInOrdinaryApps() {
         val r = request("가장 싼 상품 찾기", screen("com.coupang.mobile", node(1, "12,900원")))
         assertEquals("12,900원", PrivacyGateway().protect(r, PseudonymVault()).request.screen.elements.single().label)

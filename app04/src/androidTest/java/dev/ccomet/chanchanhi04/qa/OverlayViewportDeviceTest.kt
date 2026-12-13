@@ -234,6 +234,18 @@ class OverlayViewportDeviceTest {
             await("The highlighted button must receive the real tap"){
                 nodes().any{it.text?.toString()=="설정 검색"&&!it.isClickable}
             }
+            val list=NodeBounds(0,observed.height*16/100,observed.width,observed.height*92/100)
+            val listInstruction="목록에서 필요한 항목을 찾아 눌러주세요."
+            ui{service.render(AgentState("public-viewport",Phase.GUIDING,"긴 목록 안내",listInstruction,
+                pending=tap.copy(callId="public-list-tap",instruction=listInstruction),screen=observed,target=list))}
+            await("An almost full-screen target must leave room to read the instruction"){
+                val card=layout()
+                val viewport=card["viewport"] as Map<*,*>
+                val center=(list.top+list.bottom)/2
+                visible(listInstruction)&&(viewport["height"] as Int)>=Foundation.GuideSp*display.scaledDensity&&
+                    ((card["top"] as Int)>center||(card["bottom"] as Int)<center)
+            }
+            capture("large-target-readable")
             ui{service.render(AgentState("public-viewport",Phase.COMPLETE,"공개 설정 검색 안내","설정 검색을 열었어요."))}
             await("Verified completion must show praise and clear the highlight"){
                 val visible=nodes().filter{it.isVisibleToUser}.map{it.text?.toString()}

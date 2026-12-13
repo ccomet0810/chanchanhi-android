@@ -1,3 +1,4 @@
 <resources>
-    <color name="ic_launcher_background">#285C42</color>
+    <color name="ic_launcher_background">#14532D</color>
+    <color name="brand_tap_ring">#C1F77B</color>
 </resources>

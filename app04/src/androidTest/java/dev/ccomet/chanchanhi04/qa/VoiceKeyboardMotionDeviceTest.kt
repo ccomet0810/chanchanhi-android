@@ -9,6 +9,8 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +36,7 @@ import dev.ccomet.chanchanhi04.MainActivity
 import dev.ccomet.chanchanhi04.ui.*
 import dev.ccomet.chanchanhi04.voice.VoicePhase
 import dev.ccomet.chanchanhi04.voice.VoiceState
+import dev.ccomet.chanchanhi04.voice.NoSpeechMessage
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -48,12 +51,12 @@ class VoiceKeyboardMotionDeviceTest {
     private val i = InstrumentationRegistry.getInstrumentation()
     private val context = i.targetContext
     private lateinit var automation: UiAutomation
-    private val title = "하고 싶은 일을 적어주세요"
+    private val hint = "하고 싶은 일을 적어주세요"
     private val draft = "가나다라 마바사아"
 
-    private class HostState {
-        val progress = mutableFloatStateOf(0f)
-        val editor = mutableStateOf(TextFieldValue("가나다라 마바사아", TextRange(2, 4)))
+    private class HostState(initial:TextFieldValue) {
+        val editor = mutableStateOf(initial)
+        val issue = mutableStateOf("")
         val focus = FocusRequester()
         val focused = AtomicBoolean(false)
         val sheet = AtomicReference<androidx.compose.ui.geometry.Rect>()
@@ -92,7 +95,10 @@ class VoiceKeyboardMotionDeviceTest {
         return all
     }
 
-    private fun shown(label: String) = nodes().any { it.isVisibleToUser && it.text?.toString() == label }
+    private fun hasLabel(node: AccessibilityNodeInfo, label: String) =
+        node.text?.toString() == label || node.contentDescription?.toString() == label
+
+    private fun shown(label: String) = nodes().any { it.isVisibleToUser && hasLabel(it, label) }
     private fun ime() = automation.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
     private fun screenshot(name: String) {
         val directory = File(context.getExternalFilesDir(null), "voice-keyboard-checks").apply { mkdirs() }
@@ -102,9 +108,10 @@ class VoiceKeyboardMotionDeviceTest {
         }
     }
 
-    private fun withPanel(nativeInsets: Boolean, fontScale: Float = 1f, maxHeightDp: Int? = null, block: (HostState) -> Unit) {
+    private fun withPanel(fontScale: Float = 1f, maxHeightDp: Int? = null,
+        emptyDraft: Boolean = false, compact: Boolean = false, block: (HostState) -> Unit) {
         prepare()
-        val state = HostState()
+        val state = HostState(if(emptyDraft)TextFieldValue()else TextFieldValue(draft,TextRange(2,4)))
         val scenario = ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
         try {
             scenario.onActivity { host ->
@@ -113,25 +120,38 @@ class VoiceKeyboardMotionDeviceTest {
                     ChanchanhiTheme {
                         val keyboard = LocalSoftwareKeyboardController.current
                         SideEffect { state.keyboard = keyboard }
-                        val nativeProgress = rememberVoiceKeyboardProgress()
                         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(Foundation.SheetMarginDp.dp), contentAlignment = Alignment.BottomCenter) {
                             val density = LocalDensity.current
                             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                            VoiceInputPanel(VoiceState(VoicePhase.TEXT, draft), true, {}, {}, {},
-                                modifier = Modifier.widthIn(max = Foundation.MaxWidthDp.dp).fillMaxWidth()
-                                    .then(if (maxHeightDp == null) Modifier else Modifier.heightIn(max = maxHeightDp.dp))
-                                    .onGloballyPositioned { state.sheet.set(it.boundsInWindow()) },
-                                keyboardProgress = if (nativeInsets) nativeProgress else ({ state.progress.floatValue })) {
-                                VoiceDraftEditor(state.editor.value, { state.editor.value = it },
-                                    modifier = Modifier.focusRequester(state.focus).onFocusChanged { state.focused.set(it.isFocused) }
-                                        .semantics { contentDescription = "공개 키보드 시험 입력" })
-                            }
+                                VoiceInputLayout({}, {}, Modifier.fillMaxSize(), compact = compact) {
+                                    val phase = if (state.issue.value.isBlank()) VoicePhase.TEXT else VoicePhase.ERROR
+                                    val voice = VoiceState(phase, state.editor.value.text, state.issue.value)
+                                    val ready = state.editor.value.text.isNotBlank()
+                                    val panel = Modifier.widthIn(max = Foundation.MaxWidthDp.dp).fillMaxWidth()
+                                        .then(if (maxHeightDp == null) Modifier else Modifier.heightIn(max = maxHeightDp.dp))
+                                        .onGloballyPositioned { state.sheet.set(it.boundsInWindow()) }
+                                    val input = Modifier.focusRequester(state.focus)
+                                        .onFocusChanged { state.focused.set(it.isFocused) }
+                                        .semantics { contentDescription = "공개 키보드 시험 입력" }
+                                    if (compact) {
+                                        val interactions = remember { MutableInteractionSource() }
+                                        val focused by interactions.collectIsFocusedAsState()
+                                        CompactVoiceInputPanel(voice, ready, true, false, {}, {}, panel, focused) { field ->
+                                            CompactVoiceEditor(state.editor.value, { state.editor.value = it },
+                                                field.then(input), interactions, answering = false, enabled = true, onSend = {})
+                                        }
+                                    } else {
+                                        VoiceInputPanel(voice, ready, {}, {}, modifier = panel) {
+                                            VoiceDraftEditor(state.editor.value, { state.editor.value = it }, modifier = input)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            await("Panel did not render") { state.sheet.get() != null && shown(title) }
+            await("Panel did not render") { state.sheet.get() != null && shown("전송") && shown("다시 말하기") }
             block(state)
         } finally {
             scenario.onActivity { state.keyboard?.hide(); it.setContent {} }
@@ -139,50 +159,85 @@ class VoiceKeyboardMotionDeviceTest {
         }
     }
 
-    @Test fun sampledFoldsShrinkTheSurfaceAndPreserveTitleEditorSelectionAndFocus() = withPanel(false) { state ->
-        i.runOnMainSync { state.focus.requestFocus(); state.keyboard?.hide() }
-        await("Editor not focused or keyboard still open") { state.focused.get() && ime() == null }
-        val expanded = state.sheet.get()
-        screenshot("sample-expanded.png")
-        var previous = expanded.height
-        var collapsedHeight = 0f
-        for (progress in listOf(.25f, .5f, .75f, 1f)) {
-            i.runOnMainSync { state.progress.floatValue = progress }
-            await("Fold did not relinquish measured height at $progress") { state.sheet.get().height < previous - 1f }
-            val height = state.sheet.get().height
-            assertTrue(shown(title))
-            assertTrue("Focus changed at $progress", state.focused.get())
-            i.runOnMainSync { assertEquals(draft, state.editor.value.text); assertEquals(TextRange(2, 4), state.editor.value.selection) }
-            if (progress == .5f) screenshot("sample-half-folded.png")
-            previous = height
-            if (progress == 1f) collapsedHeight = height
+    @Test fun compactComposerKeepsButtonsAlignedWhenEditorGrows() = withPanel(compact = true) { state ->
+        fun bounds(matches: (AccessibilityNodeInfo) -> Boolean): Rect? =
+            nodes().firstOrNull { it.isVisibleToUser && matches(it) }?.let { Rect().also(it::getBoundsInScreen) }
+        fun control(label: String) = bounds { hasLabel(it, label) }
+        val density = context.resources.displayMetrics.density
+        val closedSend = requireNotNull(control("전송"))
+        val closedVoice = requireNotNull(control("다시 말하기"))
+        assertEquals(closedSend.centerY(), closedVoice.centerY())
+        assertEquals((48 * density + .5f).toInt(), closedSend.height())
+        assertEquals(closedSend.height(), closedVoice.height())
+        val header = requireNotNull(control("설정"))
+        assertEquals(header.centerY(), requireNotNull(control("닫기")).centerY())
+
+        i.runOnMainSync { state.focus.requestFocus(); state.keyboard?.show() }
+        var previous: Rect? = null
+        var stableFrames = 0
+        await("The compact editor did not settle above the keyboard") {
+            val send = control("전송")
+            if (ime() != null && send != null && send.bottom < closedSend.top && send == previous) stableFrames++
+            else stableFrames = 0
+            previous = send
+            stableFrames >= 3
         }
-        assertFalse("Hidden close action remains visible", shown("닫기"))
-        assertFalse("Hidden retry action remains visible", shown("다시 말하기"))
-        screenshot("sample-collapsed.png")
-        for (progress in listOf(.75f, .5f, .25f, 0f)) {
-            i.runOnMainSync { state.progress.floatValue = progress }
-            await("Reverse fold did not restore height at $progress") { state.sheet.get().height > previous + 1f }
-            val height = state.sheet.get().height
-            if (progress == .5f) assertEquals("Half folding must release half of both regions", (expanded.height + collapsedHeight) / 2f, height, 2f)
-            assertTrue(shown(title))
-            assertTrue(state.focused.get())
-            previous = height
+        val openSend = requireNotNull(control("전송"))
+        val openVoice = requireNotNull(control("다시 말하기"))
+        val singleLine = requireNotNull(bounds { it.isEditable })
+        assertEquals(openSend.centerY(), openVoice.centerY())
+        assertEquals(header, control("설정"))
+        i.runOnMainSync { state.editor.value = TextFieldValue("첫 줄\n둘째 줄\n셋째 줄") }
+        await("Three lines did not expand the compact editor") {
+            (bounds { it.isEditable }?.height() ?: 0) > singleLine.height()
         }
-        assertEquals(expanded.height, state.sheet.get().height, 1f)
-        assertTrue(shown("닫기")); assertTrue(shown("다시 말하기"))
+        assertEquals(openSend, control("전송"))
+        assertEquals(openVoice, control("다시 말하기"))
+        screenshot("compact-ime-multiline.png")
     }
 
-    @Test fun actualImeUsesOneInsetAndRestoresControlsWithoutReplacingTheEditor() = withPanel(true) { state ->
+    @Test fun promptStaysInTheEditorAndRecognitionErrorsStayWithVoice() = withPanel(emptyDraft=true) { state ->
+        val field=nodes().first{it.isEditable}
+        val fieldBounds=Rect().also(field::getBoundsInScreen)
+        val prompt=nodes().first{it.text?.toString()==hint||it.hintText?.toString()==hint}
+        assertTrue(fieldBounds.contains(Rect().also(prompt::getBoundsInScreen)))
+        assertFalse(shown("글씨 키우기")||shown("카메라 타이머"))
+        i.runOnMainSync{state.issue.value=NoSpeechMessage}
+        await("No speech must be announced on the retry action"){
+            nodes().any{it.isClickable&&it.stateDescription?.toString()==NoSpeechMessage}
+        }
+        assertFalse(shown(NoSpeechMessage))
+        val issue="인터넷 연결을 확인해주세요."
+        i.runOnMainSync{state.issue.value=issue}
+        await("Specific voice error not visible"){shown(issue)}
+        val noticeBounds=Rect().also(nodes().first{it.text?.toString()==issue}::getBoundsInScreen)
+        val retryBounds=Rect().also(nodes().first{it.text?.toString()=="다시 말하기"}::getBoundsInScreen)
+        assertTrue("Specific error must stay next to the voice action",noticeBounds.top>=fieldBounds.bottom&&noticeBounds.bottom<=retryBounds.top)
+    }
+
+    @Test fun actualImeUsesOneInsetAndRestoresControlsWithoutReplacingTheEditor() = withPanel { state ->
+        fun bounds(label: String) = Rect().also { rect ->
+            nodes().first { it.isVisibleToUser && it.text?.toString() == label }.getBoundsInScreen(rect)
+        }
+        val settings = bounds("설정")
+        val close = bounds("닫기")
+        val wordmark = bounds("찬찬히")
+        assertEquals(settings.top, close.top)
+        assertEquals(settings.height(), close.height())
+        assertTrue(settings.right < wordmark.centerX() && wordmark.centerX() < close.left)
         i.runOnMainSync { state.focus.requestFocus(); state.keyboard?.show() }
-        await("Keyboard or collapsed panel missing") { ime() != null && !shown("닫기") && !shown("다시 말하기") }
-        assertTrue("Title disappeared", shown(title))
+        await("Keyboard or voice action missing") { ime() != null && shown("다시 말하기") }
+        assertEquals("Settings must keep its position with the IME open", settings, bounds("설정"))
+        assertEquals("Close must keep its position with the IME open", close, bounds("닫기"))
+        assertEquals("The wordmark must stay centered with the IME open", wordmark, bounds("찬찬히"))
+        assertTrue("Editor disappeared", nodes().any{it.isEditable&&it.isVisibleToUser})
         assertTrue("Editing lost focus", state.focused.get())
         // Samsung may expose only the IME navigation strip through accessibility windows.
         // Use the same real root inset that lays out the host, then compare its coverage.
         val reportedBounds = Rect().also { ime()!!.getBoundsInScreen(it) }
         val keyboardBounds = Rect()
         val sendBounds = Rect()
+        val voiceBounds = Rect()
         val density = context.resources.displayMetrics.density
         var previousGeometry="";var stableFrames=0
         await("IME and Compose geometry did not settle above the keyboard") {
@@ -194,19 +249,21 @@ class VoiceKeyboardMotionDeviceTest {
                 keyboardBounds.set(window.left,window.bottom-bottom,window.right,window.bottom)
             }
             nodes().firstOrNull { it.text?.toString()=="전송" }?.getBoundsInScreen(sendBounds)
-            val geometry="$keyboardBounds $sendBounds"
-            if(geometry==previousGeometry&&sendBounds.height()>0&&sendBounds.bottom<=keyboardBounds.top&&keyboardBounds.top-sendBounds.bottom<64*density)stableFrames++ else stableFrames=0
+            nodes().firstOrNull { it.text?.toString()=="다시 말하기" }?.getBoundsInScreen(voiceBounds)
+            val geometry="$keyboardBounds $sendBounds $voiceBounds"
+            if(geometry==previousGeometry&&voiceBounds.height()>0&&voiceBounds.bottom<=keyboardBounds.top&&keyboardBounds.top-voiceBounds.bottom<64*density)stableFrames++ else stableFrames=0
             previousGeometry=geometry
             File(context.getExternalFilesDir(null),"voice-keyboard-checks/ime-coverage.txt").writeText("reported=$reportedBounds coverage=$keyboardBounds send=$sendBounds density=$density stableFrames=$stableFrames")
             stableFrames>=3
         }
         screenshot("actual-ime-open.png")
         assertTrue("Send covered by keyboard", sendBounds.height() > 0 && sendBounds.bottom <= keyboardBounds.top)
-        assertTrue("IME was applied twice or a phantom spacer remains", keyboardBounds.top - sendBounds.bottom < 64 * density)
+        assertTrue("Voice must stay beneath send and above the keyboard", voiceBounds.top>=sendBounds.bottom&&voiceBounds.bottom<=keyboardBounds.top)
+        assertTrue("IME was applied twice or a phantom spacer remains", keyboardBounds.top - voiceBounds.bottom < 64 * density)
         screenshot("actual-ime-open.png")
         i.runOnMainSync { state.keyboard?.hide() }
         await("Closing the keyboard did not restore controls") { ime() == null && shown("닫기") && shown("다시 말하기") }
-        assertTrue(shown(title)); assertTrue(state.focused.get())
+        assertTrue(state.focused.get())
         i.runOnMainSync { assertEquals(draft, state.editor.value.text); assertEquals(TextRange(2, 4), state.editor.value.selection) }
         screenshot("actual-ime-closed.png")
     }
@@ -250,7 +307,7 @@ class VoiceKeyboardMotionDeviceTest {
             await("Public live draft missing"){nodes().any{it.isEditable&&it.text?.toString()=="가나다라"}}
             var input=nodes().first{it.isEditable}
             input.performAction(AccessibilityNodeInfo.ACTION_FOCUS);input.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            await("Real editor did not fold controls"){ime()!=null&&shown(title)&&!shown("닫기")&&!shown("다시 말하기")&&cancelled.get()>0}
+            await("Real editor did not keep the voice action available"){ime()!=null&&shown("전송")&&shown("닫기")&&shown("설정")&&shown("다시 말하기")&&cancelled.get()>0}
             input=nodes().first{it.isEditable}
             input.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION,android.os.Bundle().apply{putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,2);putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,2)})
             shell("input text X")
@@ -259,7 +316,7 @@ class VoiceKeyboardMotionDeviceTest {
             assertTrue(nodes().any{it.isEditable&&it.text?.toString()=="가나X다라"});screenshot("actual-activity-ime-open.png")
             shell("input keyevent 4")
             await("Real Activity did not restore controls"){ime()==null&&shown("닫기")&&shown("다시 말하기")}
-            assertTrue(shown(title));assertTrue(nodes().any{it.isEditable&&it.text?.toString()=="가나X다라"});screenshot("actual-activity-ime-closed.png")
+            assertTrue(nodes().any{it.isEditable&&it.text?.toString()=="가나X다라"});screenshot("actual-activity-ime-closed.png")
             assertEquals(before.runId,runtime.study.state.value.runId);assertEquals(before.phase,runtime.study.state.value.phase)
         }finally{
             i.runOnMainSync{activity?.finish();dev.ccomet.chanchanhi04.voice.VoiceEngines.installForTest(null)}
@@ -267,10 +324,8 @@ class VoiceKeyboardMotionDeviceTest {
         }
     }
 
-    @Test fun largeFontInASmallViewportKeepsTitleEditorAndSendReachable() = withPanel(false, fontScale = 2f, maxHeightDp = 300) { state ->
-        i.runOnMainSync { state.progress.floatValue = 1f }
-        await("Compact panel not collapsed") { !shown("닫기") && !shown("다시 말하기") }
-        assertTrue("Title removed in small viewport", shown(title))
+    @Test fun largeFontInASmallViewportKeepsEditorAndSendReachable() = withPanel(fontScale = 2f, maxHeightDp = 300) {
+        await("Compact panel must keep its actions visible") { shown("닫기") && shown("설정") && shown("다시 말하기") && shown("전송") }
         val input = nodes().first { it.isEditable }
         val inputBounds = Rect().also { input.getBoundsInScreen(it) }
         val sendBounds = Rect().also { bounds -> nodes().first { it.text?.toString() == "전송" }.getBoundsInScreen(bounds) }

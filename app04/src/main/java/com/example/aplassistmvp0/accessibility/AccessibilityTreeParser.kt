@@ -72,13 +72,22 @@ class AccessibilityTreeParser {
                     AccessibilityActionModel(action.id, if (password || editable || sensitive) null else label(action.label))
                 }.toList()
             }
+            var factoryGlyphSample = false
+            val publicText = if (password || sensitive) null else if (editable) hint else read<String?>(null) {
+                val text = node.text
+                if (resourceName == SamsungFontSymbols.RESOURCE && packageName == SamsungFontSymbols.PACKAGE &&
+                    !clickable && android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+                    factoryGlyphSample = SamsungFontSymbols.nativeMatch(node.packageName?.toString(), resourceName, className, text)
+                }
+                label(text)
+            }
             result += AccessibilityNodeModel(
                 id = result.size + 1,
                 path = path,
                 parentPath = parentPath,
                 className = className,
-                text = if (password || sensitive) null else if (editable) hint else
-                    read<String?>(null) { label(node.text) },
+                text = publicText,
+                localFactoryGlyphSample = factoryGlyphSample,
                 contentDescription = if (password || editable || sensitive) null else
                     read<String?>(null) { label(node.contentDescription) },
                 viewIdResourceName = resourceName,

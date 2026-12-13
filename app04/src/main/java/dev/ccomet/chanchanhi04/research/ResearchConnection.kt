@@ -5,7 +5,6 @@ import android.os.Build
 import androidx.work.*
 import dev.ccomet.chanchanhi04.BuildConfig
 import dev.ccomet.chanchanhi04.study.StudyRepository
-import dev.ccomet.chanchanhi04.study.StudyRules
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -13,6 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+data class NamedParticipant(val id:String,val name:String)
 
 class ResearchConnection(context:Context) {
     private val app=context.applicationContext
@@ -39,14 +40,43 @@ class ResearchConnection(context:Context) {
             .put("width",dm.widthPixels).put("height",dm.heightPixels).put("density",dm.density).put("fontScale",cfg.fontScale)
             .put("locale",cfg.locales[0].toLanguageTag()).put("consentVersion","research-1")
     }
-    internal fun prepareAutomatically(){
-        if(enrolled)return
+    internal fun prepareAutomatically(reconnect:Boolean=false){
+        if(enrolled&&!reconnect)return
         val key=prefs.getString("automatic-installation-key",null)?:android.util.Base64.encodeToString(ByteArray(32).also{java.security.SecureRandom().nextBytes(it)},android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING).also{check(prefs.edit().putString("automatic-installation-key",it).commit())}
         val response=request(DEFAULT_ORIGIN,"study-connect",JSONObject().put("installationKey",key).put("installationId",installationId()).put("metadata",metadata()).put("consentVersion","research-1"))
         check(response.optInt("version")==1&&response.optString("deviceId")==installationId()&&response.optString("token").matches(Regex("[A-Za-z0-9_-]{43}"))){"기기 연결을 다시 확인해주세요."}
         check(prefs.edit().putString("origin",DEFAULT_ORIGIN).putString("token",response.getString("token")).putString("label",response.getString("label")).putBoolean("enabled",true).putString("status","실험 연결을 준비했어요.").commit())
         // Uploaders still require a participant's consent journal and an explicitly linked session.
         retry()
+    }
+    fun namedParticipant():NamedParticipant? {
+        val id=prefs.getString("named-id",null)?:return null
+        val name=prefs.getString("named-name",null)?:return null
+        return NamedParticipant(id,name)
+    }
+    fun joinParticipant(value:String):NamedParticipant {
+        val name=value.trim()
+        require(name.length in 1..40&&name.none { it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt() })
+        val id=prefs.getString("named-pending-id",null)?.takeIf{prefs.getString("named-pending-name",null)==name}
+            ?: UUID.randomUUID().toString().also{
+                check(prefs.edit().putString("named-pending-id",it).putString("named-pending-name",name).commit())
+            }
+        val data=JSONObject().put("participantId",id).put("name",name).put("consent","named-requests-1")
+        fun join()=request(origin,"participants/join",data,prefs.getString("token",null))
+        prepareAutomatically()
+        val result=try{join()}catch(error:UploadFailure){
+            if(error.code!=401)throw error
+            prepareAutomatically(reconnect=true)
+            join()
+        }
+        check(result.optString("id")==id&&result.optString("name")==name)
+        check(prefs.edit().putString("named-id",id).putString("named-name",name).putBoolean("enabled",true)
+            .remove("named-pending-id").remove("named-pending-name").commit())
+        retry()
+        return NamedParticipant(id,name)
+    }
+    fun leaveParticipant(){
+        check(prefs.edit().remove("named-id").remove("named-name").remove("named-pending-id").remove("named-pending-name").commit())
     }
     /** Admin supplies a per-device enrollment code; it never changes the AI subscription connection. */
     fun enroll(server:String,code:String) {
@@ -67,8 +97,15 @@ class ResearchConnection(context:Context) {
         if(value){schedule();schedulePeriodic()}else WorkManager.getInstance(app).cancelAllWorkByTag(TAG)
     }
     /** Called at begin, not while scanning files. Pre-existing private sessions cannot become eligible. */
-    @Synchronized fun begin(sessionId:String) {
+    @Synchronized fun begin(sessionId:String,participantId:String?=null) {
         if(!enabled)return
+        if(BuildConfig.NAMED_PARTICIPANTS){
+            if(participantId==null||participantId!=namedParticipant()?.id)return
+            val ids=prefs.getStringSet("eligible",emptySet()).orEmpty().toMutableSet()
+            ids.add(sessionId)
+            prefs.edit().putStringSet("eligible",ids).commit()
+            return
+        }
         val consent=dev.ccomet.chanchanhi04.study.StudyRepository.binding(app,sessionId)?:return
         if(!consent.optBoolean("records"))return
         val ids=prefs.getStringSet("eligible",emptySet()).orEmpty().toMutableSet();ids.add(sessionId)
@@ -117,7 +154,18 @@ class ResearchConnection(context:Context) {
     fun retry(){if(enabled){schedule();schedulePeriodic()}}
     /** Pure file queue; intentionally does not initialize the agent, overlay, or speech engine. */
     fun upload():Boolean=synchronized(uploadLock){uploadLocked()}
-    private fun uploadStudies():Boolean {
+    // A batch rejected for one journal must not hold every other participant's requests in the queue.
+    // Keep the original and its acknowledgement untouched, so the rejected stream can be retried.
+    private class UploadPass {
+        var rejected = false
+            private set
+        fun <T:Any> isolated(block: () -> T): T? = try { block() } catch (e: UploadFailure) {
+            if (e.code !in setOf(400,409,410,413,422)) throw e
+            rejected = true
+            null
+        }
+    }
+    private fun uploadStudies(pass:UploadPass):Boolean {
         var batches=0
         for(file in dev.ccomet.chanchanhi04.study.StudyRepository.directory(app).listFiles().orEmpty().filter{it.extension=="jsonl"}.sortedBy{it.name}){
             val run=file.nameWithoutExtension
@@ -127,7 +175,7 @@ class ResearchConnection(context:Context) {
                 val events=dev.ccomet.chanchanhi04.study.StudyRepository.read(file).filter{it.getLong("seq")>ack}.take(40)
                 if(events.isEmpty())break
                 if(!enabled)return true
-                val response=request(origin,"study/ingest",JSONObject().put("runId",run).put("metadata",metadata()).put("events",JSONArray(events)),prefs.getString("token",null))
+                val response=pass.isolated { request(origin,"study/ingest",JSONObject().put("runId",run).put("metadata",metadata()).put("events",JSONArray(events)),prefs.getString("token",null)) } ?: break
                 val accepted=response.getJSONArray("accepted");val expected=events.map{it.getLong("seq")}.toSet()
                 check((0 until accepted.length()).map{accepted.getLong(it)}.toSet()==expected)
                 prefs.edit().putLong("study-ack-$run",expected.max()).putString("status","설문과 실험 기록을 전송했어요.").commit()
@@ -141,13 +189,26 @@ class ResearchConnection(context:Context) {
         var batches=0
         try {
             // Consent/profile/mission links must arrive before the corresponding full guidance trace.
-            if(!uploadStudies())return false
+            val pass=UploadPass()
+            if(BuildConfig.NAMED_PARTICIPANTS)for(snapshot in TaskExperiment.pending(app)){
+                if(!enabled)return true
+                val run=snapshot.getString("runId")
+                val revision=snapshot.getLong("revision")
+                val reply=pass.isolated {
+                    request(origin,"participants/experiment",snapshot,prefs.getString("token",null))
+                } ?: continue
+                check(reply.optString("runId")==run && reply.optLong("revision")>=revision)
+                TaskExperiment.acknowledge(app,run,revision)
+            }
+            if(!BuildConfig.NAMED_PARTICIPANTS&&!uploadStudies(pass))return false
             for(id in ids){
                 if(!id.matches(Regex("[A-Za-z0-9-]{8,80}")))continue
                 val file=File(app.filesDir,"v04-sessions/$id.jsonl");if(!file.exists())continue
                 val start=file.bufferedReader().use{it.readLine()}?.let{runCatching{JSONObject(it).optJSONObject("data")}.getOrNull()}
                 val sessionMetadata=start?.optJSONObject("device")?:metadata()
-                val followUp=start?.optJSONObject("study")?.optString("missionId")==StudyRules.FOLLOW_UP_MISSION_ID
+                val studySession=start?.optJSONObject("study")!=null
+                val participantId=start?.optString("participantId")?.takeIf{it.matches(Regex("[A-Za-z0-9-]{8,80}"))}
+                if(BuildConfig.NAMED_PARTICIPANTS&&participantId==null)continue
                 while(enabled){
                     val ack=prefs.getLong("ack-$id",0)
                     val events=readBatch(file,ack)
@@ -155,16 +216,21 @@ class ResearchConnection(context:Context) {
                     // Consent can change while a file is being read. Recheck before starting network I/O.
                     if(!enabled)return true
                     if(id !in prefs.getStringSet("eligible",emptySet()).orEmpty())break
-                    if(followUp&&StudyRepository.binding(app,id)?.optBoolean("records")!=true)break
-                    val result=request(origin,"ingest",JSONObject().put("sessionId",id).put("metadata",metadata()).put("sessionMetadata",sessionMetadata).put("events",JSONArray(events)),prefs.getString("token",null))
+                    if(studySession&&StudyRepository.binding(app,id)?.optBoolean("records")!=true)break
+                    val payload=JSONObject().put("sessionId",id).put("metadata",metadata())
+                        .put("sessionMetadata",sessionMetadata).put("events",JSONArray(events))
+                    if(participantId!=null)payload.put("participantId",participantId)
+                    val result=pass.isolated { request(origin,"ingest",payload,prefs.getString("token",null)) } ?: break
                     val accepted=result.getJSONArray("accepted");val expected=events.map{it.getLong("seq")}.toSet()
                     check((0 until accepted.length()).map{accepted.getLong(it)}.toSet()==expected){"수신 확인이 맞지 않아요."}
                     prefs.edit().putLong("ack-$id",expected.max()).putString("status","최근 수신 확인: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}").commit()
                     if(++batches>=40)return false
                 }
-                uploadFrames(id)
+                if (!BuildConfig.NAMED_PARTICIPANTS && imageEligible(id) && (!studySession || StudyRepository.binding(app,id)?.optBoolean("captures")==true))
+                    pass.isolated { uploadFrames(id) }
             }
-            return true
+            if(pass.rejected)prefs.edit().putString("status","일부 기록이 서버에 도착하지 않았어요. 원본을 보관하고 다시 시도해요.").apply()
+            return !pass.rejected && (!BuildConfig.NAMED_PARTICIPANTS || TaskExperiment.pending(app).isEmpty())
         }catch(e:UploadFailure){
             if(e.code in setOf(401,403)){prefs.edit().putBoolean("enabled",false).putString("status","서버 연결이 해제됐어요. 관리자에게 알려주세요.").commit();return true}
             prefs.edit().putString("status",if(e.code==409)"기록 순번 충돌이 있어요. 원본을 보존했어요. 관리자에게 알려주세요." else "서버에 연결하지 못했어요. 기록을 보관하고 다시 시도해요.").apply()

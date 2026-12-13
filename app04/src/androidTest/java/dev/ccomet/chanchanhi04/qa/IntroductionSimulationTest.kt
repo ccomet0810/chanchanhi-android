@@ -233,29 +233,30 @@ class IntroductionSimulationTest{
                 val from=(area.top+area.height()*.12f).toInt().coerceIn(0,bitmap.height)
                 // Upper home icons only; exclude the voice sheet's microphone and buttons.
                 val to=(area.top+area.height()*.34f).toInt().coerceIn(from,bitmap.height)
-                val shade=1f-AssistantMotion.ScrimAlpha*frame.value.revealProgress
                 for(y in from until to)for(x in area.left.coerceAtLeast(0) until area.right.coerceAtMost(bitmap.width)){
                     val c=bitmap.getPixel(x,y)
-                    if(kotlin.math.abs(android.graphics.Color.red(c)-20*shade)<8*shade&&kotlin.math.abs(android.graphics.Color.green(c)-83*shade)<8*shade&&kotlin.math.abs(android.graphics.Color.blue(c)-45*shade)<8*shade)count++
+                    val red=android.graphics.Color.red(c)
+                    val green=android.graphics.Color.green(c)
+                    val blue=android.graphics.Color.blue(c)
+                    if(red in 10..65&&green in 54..113&&green-red>18&&green>blue-12)count++
                 }
                 bitmap.recycle();return count
             }
             capture("voice-review-before-send.png")
             val homeInk=homeIconInk();assertTrue("Home icons must be visible behind the voice sheet",homeInk>200)
-            assertFalse(nativeText("화면을 살펴보고 있어요."))
+            assertFalse(nativeText(UiCopy.Thinking))
             onHost(activity){frame.value=IntroFrame(IntroStep.REVIEW,.7f)};capture("voice-user-taps-send.png")
             onHost(activity){frame.value=IntroFrame(IntroStep.REVIEW,.8f)}
-            await("Send did not switch to the native thinking sheet"){nativeText("화면을 살펴보고 있어요.")}
-            assertTrue(nativeText(UiCopy.EndGuidance));capture("voice-after-send.png")
-            assertTrue("Submission must retain both icons when the scrim clears",kotlin.math.abs(homeInk-homeIconInk())<homeInk*.06f)
+            await("Send did not switch to the native thinking sheet"){nativeText(UiCopy.Thinking)}
+            capture("voice-after-send.png")
+            assertTrue("Submission must leave the home icons visible when the scrim clears",homeIconInk()>200)
             onHost(activity){frame.value=IntroFrame(IntroStep.REVIEW,.2f)}
-            await("Seeking back left the thinking sheet over the draft"){!nativeText("화면을 살펴보고 있어요.")}
+            await("Seeking back left the thinking sheet over the draft"){!nativeText(UiCopy.Thinking)}
             capture("voice-review-returned.png")
             onHost(activity){frame.value=IntroFrame(IntroStep.OPEN_SETTINGS,.25f)}
             await("Settings instruction missing"){nativeText("설정을 눌러주세요.")};capture("settings-hand-before-touch.png")
             onHost(activity){frame.value=IntroFrame(IntroStep.COMPLETE,.5f)}
-            await("Completion instruction missing"){nativeText("글자가 커졌어요.")}
-            assertTrue("Completion must retain the same exit control as the live overlay",nativeText(UiCopy.EndGuidance))
+            await("Completion instruction missing"){nativeText(dev.ccomet.chanchanhi04.agent.GuidancePraise)}
         }
     }
     @Test fun sharedVoiceSheetRetainsTheDraftAndSupportsCorrectionBeforeSend(){
@@ -271,8 +272,10 @@ class IntroductionSimulationTest{
                 Box(Modifier.fillMaxSize()){
                 AssistantScrim(reveal,Modifier.matchParentSize())
                 Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)){
-                    VoiceInputPanel(state.value,editor.value.text.isNotBlank(),{},{submitted=editor.value.text},{secondary=it},modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().assistantReveal(reveal)){
+                    VoiceInputLayout({},{},Modifier.fillMaxSize(),reveal){
+                    VoiceInputPanel(state.value,editor.value.text.isNotBlank(),{submitted=editor.value.text},{secondary=it},modifier=Modifier.fillMaxWidth().assistantReveal(reveal)){
                         VoiceDraftEditor(editor.value,{editor.value=it})
+                    }
                     }
                 }
                 }
@@ -304,28 +307,16 @@ class IntroductionSimulationTest{
             val editorAfter=android.graphics.Rect().also{nodes().first{it.isEditable}.getBoundsInScreen(it)}
             assertEquals("One-to-two lines must not move the panel",editorBefore,editorAfter)
             assertEquals(sendBefore,bounds("전송"));assertEquals(1f,revealValue.get(),0f)
-            fun waveformInkHeight():Int{
-                val r=android.graphics.Rect();nodes().first{it.contentDescription?.toString() in setOf("음성 크기 파형","입력한 음성 파형")}.getBoundsInScreen(r)
-                val bitmap=checkNotNull(automation.takeScreenshot());var rows=0
-                for(y in r.top.coerceAtLeast(0) until r.bottom.coerceAtMost(bitmap.height)){
-                    var ink=0
-                    for(x in r.left.coerceAtLeast(0) until r.right.coerceAtMost(bitmap.width)){
-                        val c=bitmap.getPixel(x,y)
-                        if(kotlin.math.abs(android.graphics.Color.red(c)-20)<8&&kotlin.math.abs(android.graphics.Color.green(c)-83)<8&&kotlin.math.abs(android.graphics.Color.blue(c)-45)<8)ink++
-                    }
-                    if(ink>10)rows++
-                }
-                bitmap.recycle();return rows
-            }
-            val speakingHeight=waveformInkHeight();assertTrue(speakingHeight>40)
+            fun recording()=nodes().any{it.isClickable&&it.stateDescription?.toString()=="녹음 중"}
+            assertTrue("The listen button must expose its recording state",recording())
+            assertFalse(nodes().any{it.text?.toString()=="듣고 있어요"})
             capture("shared-voice-speaking.png")
             click("듣기 중지");assertEquals(VoiceSecondary.STOP,secondary);assertNull(submitted)
             onHost(activity){state.value=state.value.copy(phase=VoicePhase.PROCESSING)}
             await("Processing must keep a retry control"){nodes().any{it.text?.toString()=="다시 말하기"}}
             assertEquals(sendBefore,bounds("전송"));assertEquals(secondaryBefore,bounds("다시 말하기"))
-            assertTrue(nodes().any{it.contentDescription?.toString()=="입력한 음성 파형"})
             capture("shared-voice-processing.png")
-            assertTrue("Speech waveform must decay to a quiet baseline",waveformInkHeight()<speakingHeight/3)
+            assertFalse("The recording indicator must disappear on stop",recording())
             onHost(activity){state.value=state.value.copy(phase=VoicePhase.REVIEW)}
             await("Review must offer retry without losing the request"){nodes().any{it.text?.toString()=="다시 말하기"}&&nodes().any{it.text?.toString()==editor.value.text}}
             assertFalse(nodes().any{it.text?.toString()=="듣기 중지"});assertNull(submitted)

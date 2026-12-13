@@ -9,8 +9,8 @@ import androidx.compose.ui.unit.dp
 import dev.ccomet.chanchanhi04.ui.*
 
 /** One full explanation used by onboarding and the participant's settings. */
-@Composable fun StudyConsentDetails(onBack:()->Unit){
-    AppPage("수집 내용",onBack){LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(20.dp),contentPadding=PaddingValues(vertical=12.dp)){
+@Composable fun StudyConsentDetails(compact:Boolean=false,onBack:()->Unit){
+    SettingsPage("수집 내용",onBack,compact=compact){LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(if(compact)CompactLayout.SectionGap else 20.dp),contentPadding=PaddingValues(vertical=12.dp)){
         item{Text("전송하는 내용",style=MaterialTheme.typography.titleMedium)}
         item{Text("이름, 나이, 성별, 직업, 설문 답변과 미션 수행 기록을 테스트 관리자에게 보내요. 수행 기록에는 요청, 화면 글자, 접근성 정보, AI 응답과 행동 순서, 기종이 포함돼요. 입력 값 일부는 가리지만 화면 글자에 개인 내용이 남을 수 있어요.")}
         item{Text("이미지 기록",style=MaterialTheme.typography.titleMedium)}

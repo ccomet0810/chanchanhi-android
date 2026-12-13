@@ -26,6 +26,17 @@ class GroundingTest {
     @Test fun `duplicate public identities are ambiguous`() {
         assertNull(Grounding.resolve(screen,screen.copy(elements=listOf(node,node.copy(id=2,path="0/2"))),1))
     }
+    @Test fun `duplicate result citations are valid only in the unchanged live observation`() {
+        val duplicate = node.copy(id=2,path="0/2",bounds=NodeBounds(5,120,80,170))
+        val original = screen.copy(elements=listOf(node,duplicate))
+        val latest = original.copy(id=original.id+1)
+        assertNull(Grounding.resolve(original,latest,2))
+        assertTrue(Grounding.confirmsResult(original,latest,listOf(2)))
+        assertFalse(Grounding.confirmsResult(original,latest,listOf(2,999)))
+        assertFalse(Grounding.confirmsResult(original,latest.copy(visualGeneration=latest.visualGeneration+1),listOf(2)))
+        assertFalse(Grounding.confirmsResult(original,latest.copy(epoch=latest.epoch+1),listOf(2)))
+        assertFalse(Grounding.confirmsResult(original,latest.copy(elements=listOf(node,duplicate.copy(path="0/3"))),listOf(2)))
+    }
     @Test fun `changed checked state invalidates old action`() {
         assertNull(Grounding.resolve(screen.copy(elements=listOf(node.copy(checked=0))),screen.copy(elements=listOf(node.copy(checked=1))),1))
     }

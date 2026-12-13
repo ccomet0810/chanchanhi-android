@@ -1,9 +1,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <group android:scaleX="2.2" android:scaleY="2.2" android:translateX="27.6" android:translateY="27.6">
-        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
-            android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round"
-            android:pathData="M8 5 A4 4 0 0 1 16 5 V11 A4 4 0 0 1 8 11 Z M5 10 V12 A7 7 0 0 0 19 12 V10 M12 19 V22 M8 22 H16" />
+    android:viewportWidth="1881" android:viewportHeight="1881">
+    <!-- Center the 1254-unit brand artwork within the adaptive icon's inner 72dp. -->
+    <group android:translateX="313.5" android:translateY="313.5">
+        <path android:fillColor="@color/brand_tap_ring"
+            android:pathData="M508 753 A267 267 0 1 1 768 584 Q735 583 703 605 L679 564 A176 176 0 1 0 499 662 L550 751 Q528 754 508 753Z"/>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M464 535 C415 457 530 390 578 466 L708 666 C727 615 789 595 833 649 C861 615 914 619 946 666 C1008 757 1026 873 955 963 C866 1079 687 1106 572 985 C544 956 524 944 497 932 L454 912 C375 876 421 753 505 781 L592 816 Q626 826 611 790Z"/>
     </group>
 </vector>

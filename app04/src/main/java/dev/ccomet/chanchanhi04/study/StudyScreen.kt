@@ -207,6 +207,12 @@ import dev.ccomet.chanchanhi04.setup.*
         SurveyProgressInfo.forScreen(state.phase,if(state.phase==StudyPhase.TASK&&showResult)1 else index,t,missionPages=progressMissionPages)?.let{StudyProgress(it)}
         if(introPlayer){
             IntroductionOnboarding(modifier=Modifier.weight(1f))
+        }else if(state.phase==StudyPhase.COMPLETE&&onReviewComplete==null&&state.recordsConsent){
+            LazyColumn(Modifier.weight(1f),state=scroll,verticalArrangement=Arrangement.spacedBy(12.dp)){
+                item { PageHeading(title,body) }
+                item { FollowUpSharingOption(state.followUpConsent,{value->perform{repo.setFollowUpConsent(value)}},enabled=!busy) }
+                if(error.isNotBlank())item { Text(error,color=MaterialTheme.colorScheme.error) }
+            }
         }else if(state.phase==StudyPhase.COMPLETE){
             SetupSuccess(Modifier.weight(1f).fillMaxWidth(),title=title,message=body)
         }else LazyColumn(Modifier.weight(1f).selectableGroup(),state=scroll,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=18.dp)){

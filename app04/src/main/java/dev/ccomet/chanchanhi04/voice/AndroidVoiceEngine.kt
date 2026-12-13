@@ -26,7 +26,7 @@ internal class AndroidVoiceEngine(private val context:Context):VoiceEngine {
             override fun onError(error:Int){events.error(when(error){
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS->"마이크를 허용해주세요."
                 SpeechRecognizer.ERROR_NETWORK,SpeechRecognizer.ERROR_NETWORK_TIMEOUT->"음성 인식 연결을 확인해주세요."
-                SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT->"말씀을 듣지 못했어요."
+                SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT->NoSpeechMessage
                 SpeechRecognizer.ERROR_AUDIO->"마이크를 확인하고 다시 말씀해주세요."
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY->"음성 입력을 잠시 사용할 수 없어요."
                 else->"음성을 확인하지 못했어요. 다시 말씀해주세요."

@@ -23,6 +23,7 @@ import dev.ccomet.chanchanhi04.setup.SetupPermissions
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -128,7 +129,9 @@ class VoiceInputActivity:ComponentActivity() {
                             settingsPending=true
                             if(!microphone.openSettings()){settingsPending=false;microphoneNotice="앱 권한 화면을 열지 못했어요. 다시 눌러주세요."}
                         }
-                    },{closeMicrophonePreparation(true)},{closeMicrophonePreparation(false)},microphoneNotice,requestEnabled=requestReady,layout=PageLayout.SETTINGS)
+                    },{closeMicrophonePreparation(true)},{closeMicrophonePreparation(false)},microphoneNotice,
+                        requestEnabled=requestReady,layout=PageLayout.SETTINGS,
+                        compact=remember{InterfaceMode.read(this@VoiceInputActivity)==InterfaceMode.COMPACT})
                 }
             }
         }}
@@ -202,9 +205,9 @@ class VoiceInputActivity:ComponentActivity() {
 
     @Composable private fun ListeningSheet(){
         val state by capture.state.collectAsState()
+        val compact=remember{InterfaceMode.read(this)==InterfaceMode.COMPACT}
         val reveal=rememberAssistantReveal()
         val active=state.phase in setOf(VoicePhase.STARTING,VoicePhase.LISTENING,VoicePhase.PROCESSING)
-        val keyboardProgress=rememberVoiceKeyboardProgress()
         val focus=LocalFocusManager.current
         val keyboard=LocalSoftwareKeyboardController.current
         var editor by rememberSaveable(stateSaver=TextFieldValue.Saver){mutableStateOf(TextFieldValue(state.text,TextRange(state.text.length)))}
@@ -212,6 +215,7 @@ class VoiceInputActivity:ComponentActivity() {
         val editorFocus=remember{FocusRequester()}
         val listeningFocus=remember{FocusRequester()}
         val interactions=remember{MutableInteractionSource()}
+        val fieldFocused by interactions.collectIsFocusedAsState()
         fun enterEditing(){editing=true;autoStart=false;capture.edit(editor.text);editorFocus.requestFocus();keyboard?.show()}
         DisposableEffect(focus,keyboard,listeningFocus){
             val prepare={editing=false;focus.clearFocus();listeningFocus.requestFocus();keyboard?.hide();Unit}
@@ -222,32 +226,45 @@ class VoiceInputActivity:ComponentActivity() {
         LaunchedEffect(interactions){interactions.interactions.collect{if(it is PressInteraction.Press)enterEditing()}}
         LaunchedEffect(state.text,state.phase){if(!editing && editor.text!=state.text)editor=TextFieldValue(state.text,TextRange(state.text.length))}
         LaunchedEffect(active){if(active)window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)}
+        val canSubmit=!stale&&editor.text.isNotBlank()&&state.phase!=VoicePhase.CLOSED
+        val submitDraft={
+            autoStart=false;capture.edit(editor.text);focus.clearFocus();keyboard?.hide();submit()
+        }
+        val voiceAction:(VoiceSecondary)->Unit={action->when(action){
+            VoiceSecondary.STOP->capture.stop()
+            VoiceSecondary.ALLOW_MICROPHONE->allowMicrophone()
+            VoiceSecondary.RETRY->{focus.clearFocus();keyboard?.hide();autoStart=true;beginIfAllowed()}
+        }}
+        val editDraft:(TextFieldValue)->Unit={value->
+            val bounded=value.copy(text=value.text.take(2000))
+            if(bounded.text!=editor.text){editing=true;autoStart=false;capture.edit(bounded.text)}
+            editor=bounded
+        }
+        val fieldModifier=Modifier.focusRequester(editorFocus).semantics{
+            contentDescription=if(target.answering)"답변"else"하고 싶은 일"
+            onClick{enterEditing();true}
+        }.onFocusChanged{if(!it.isFocused)editing=false}
+        val fieldEnabled=!stale&&state.phase!=VoicePhase.CLOSED
         BackHandler{dismiss()}
         Box(Modifier.fillMaxSize()){
-        AssistantScrim(reveal,Modifier.matchParentSize())
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp).focusRequester(listeningFocus).focusable()){
-            val available=maxHeight
-            VoiceInputPanel(state,!stale&&editor.text.isNotBlank()&&state.phase!=VoicePhase.CLOSED,
-                onClose=::dismiss,onSubmit={
-                    autoStart=false;capture.edit(editor.text);focus.clearFocus();keyboard?.hide();submit()
-                },onSecondary={action->when(action){
-                    VoiceSecondary.STOP->capture.stop()
-                    VoiceSecondary.ALLOW_MICROPHONE->allowMicrophone()
-                    VoiceSecondary.RETRY->{focus.clearFocus();keyboard?.hide();autoStart=true;beginIfAllowed()}
-                }},modifier=Modifier.align(Alignment.BottomCenter).widthIn(max=Foundation.MaxWidthDp.dp).fillMaxWidth().heightIn(max=available).assistantReveal(reveal),
-                answering=target.answering,keyboardProgress=keyboardProgress,microphoneAllowed=hasMicrophone(),stale=stale){
-                    VoiceDraftEditor(editor,{value->
-                        val bounded=value.copy(text=value.text.take(2000))
-                        if(bounded.text!=editor.text){editing=true;autoStart=false;capture.edit(bounded.text)}
-                        editor=bounded
-                    },answering=target.answering,
-                        modifier=Modifier.fillMaxWidth().focusRequester(editorFocus).semantics{
-                            contentDescription=if(target.answering)"답변" else "하고 싶은 일"
-                            onClick{enterEditing();true}
-                        }.onFocusChanged{if(!it.isFocused)editing=false},
-                        interactionSource=interactions,enabled=!stale && state.phase!=VoicePhase.CLOSED,
-                        maxLines=4)
+        AssistantScrim(reveal,Modifier.matchParentSize(),withHeader=true)
+        val screenPadding=if(compact)Modifier.padding(start=CompactLayout.Gutter,end=CompactLayout.Gutter,top=4.dp,bottom=CompactLayout.Gap)
+            else Modifier.padding(Foundation.SheetMarginDp.dp)
+        Box(Modifier.fillMaxSize().safeDrawingPadding().then(screenPadding).focusRequester(listeningFocus).focusable(),contentAlignment=Alignment.TopCenter){
+        VoiceInputLayout(onSettings=::allowMicrophone,onClose=::dismiss,
+            modifier=Modifier.widthIn(max=Foundation.MaxWidthDp.dp).fillMaxSize(),reveal=reveal,compact=compact){
+            val panel=Modifier.fillMaxWidth().assistantReveal(reveal)
+            if(compact){
+                CompactVoiceInputPanel(state,canSubmit,hasMicrophone(),stale,submitDraft,voiceAction,panel,focused=fieldFocused){field->
+                    CompactVoiceEditor(editor,editDraft,field.then(fieldModifier),interactions,target.answering,fieldEnabled){
+                        if(canSubmit)submitDraft()
+                    }
+                }
+            }else VoiceInputPanel(state,canSubmit,submitDraft,voiceAction,modifier=panel,microphoneAllowed=hasMicrophone(),stale=stale){
+                VoiceDraftEditor(editor,editDraft,fieldModifier,answering=target.answering,interactionSource=interactions,
+                    enabled=fieldEnabled,maxLines=4)
             }
+        }
         }
         }
     }

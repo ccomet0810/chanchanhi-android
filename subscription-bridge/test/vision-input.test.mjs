@@ -32,6 +32,20 @@ test('rejects URLs, oversized dimensions, malformed data, extra parts and routin
   const d=decision();d.questions[0].name='route';assert.throws(()=>validateDecisionRequest(d));
   const c=chat();c.text.format.name='app_routing';assert.throws(()=>validateModelRequest(c));
 });
+test('image guidance checks accompanying screen text before reserving or forwarding', async () => {
+  let saves = 0, calls = 0;
+  const api = createDecisionApi({
+    getKey: () => 'sk-fixture-only-not-a-real-credential', getUsage: () => null,
+    saveUsage: async () => { saves++; }, fetcher: async () => { calls++; throw Error('unexpected inference'); },
+  });
+  for (const text of ['연락처 fixture@example.org', '인증번호는 [583472]입니다']) {
+    const payload = decision();
+    payload.input[0].content[0].text = text;
+    await assert.rejects(api.execute(payload, new AbortController()), { code: 'privacy_blocked', status: 422 });
+  }
+  assert.equal(saves, 0);
+  assert.equal(calls, 0);
+});
 test('image inference keeps the persisted daily budget and bills reported input tokens',async()=>{
   let usage=null,calls=0;
   const api=createDecisionApi({getKey:()=> 'sk-fixture-only-not-a-real-credential',getUsage:()=>usage,saveUsage:async u=>{usage=u;},

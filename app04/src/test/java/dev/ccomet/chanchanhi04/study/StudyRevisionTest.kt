@@ -6,6 +6,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StudyRevisionTest{
+    @Test fun followUpChoiceIsProspectiveAndExcludesImages() {
+        val rows = mutableListOf<JSONObject>()
+        fun add(kind:String,data:JSONObject) { rows.add(JSONObject().put("seq",rows.size+1).put("kind",kind).put("data",data)) }
+        fun choice(enabled:Boolean) = add("followup_consent",JSONObject().put("enabled",enabled))
+        fun link(id:String) = add("followup_guidance_linked",JSONObject().put("sessionId",id))
+        fun binding(id:String) = StudyConsentPolicy.sessionBinding(rows,id)!!
+        add("consent_given",JSONObject().put("records",true).put("captures",true))
+        link("before-choice")
+        choice(true)
+        link("after-choice")
+        assertFalse(binding("before-choice").getBoolean("records"))
+        assertTrue(binding("after-choice").getBoolean("records"))
+        assertFalse(binding("after-choice").getBoolean("captures"))
+        choice(false)
+        choice(true)
+        link("new-interval")
+        assertFalse(binding("after-choice").getBoolean("records"))
+        assertTrue(binding("new-interval").getBoolean("records"))
+    }
     private fun fixture(version:String):Pair<StudyRules,StudyState>{
         val rules=StudyRules(JSONObject(javaClass.getResource("/$version.json")!!.readText()))
         val rows=JSONArray(javaClass.getResource("/study-flow.json")!!.readText()).let{a->(0 until a.length()).map{JSONObject(a.getJSONObject(it).toString())}}

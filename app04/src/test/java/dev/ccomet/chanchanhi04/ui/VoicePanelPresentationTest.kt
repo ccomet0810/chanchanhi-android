@@ -41,6 +41,7 @@ class VoicePanelPresentationTest{
         for(phase in listOf(VoicePhase.STARTING,VoicePhase.LISTENING)){
             val model=VoicePanelPresentation.forState(phase)
             assertTrue(model.active);assertEquals(VoiceSecondary.STOP,model.secondary)
+            assertEquals("",model.title)
         }
         val processing=VoicePanelPresentation.forState(VoicePhase.PROCESSING)
         assertTrue(processing.active);assertEquals(VoiceSecondary.RETRY,processing.secondary)
@@ -52,8 +53,10 @@ class VoicePanelPresentationTest{
             assertEquals(VoiceSecondary.ALLOW_MICROPHONE,VoicePanelPresentation.forState(phase,microphoneAllowed=false).secondary)
             assertNull(VoicePanelPresentation.forState(phase,stale=true).secondary)
         }
-        assertEquals("답변을 적어주세요",VoicePanelPresentation.forState(VoicePhase.TEXT,answering=true).title)
-        assertEquals("오류 설명",VoicePanelPresentation.forState(VoicePhase.ERROR,message="오류 설명").title)
+        assertEquals("",VoicePanelPresentation.forState(VoicePhase.TEXT).title)
+        val failure=VoicePanelPresentation.forState(VoicePhase.ERROR,message="오류 설명")
+        assertEquals("",failure.title)
+        assertEquals("오류 설명",failure.voiceNotice)
         assertNull(VoicePanelPresentation.forState(VoicePhase.CLOSED).secondary)
     }
 }

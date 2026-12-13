@@ -4,12 +4,9 @@ import android.animation.ValueAnimator
 import android.content.res.Configuration
 import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +30,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
@@ -123,6 +122,39 @@ private object IntroPresentation{
     }
 }
 
+/** The first tap works locally, before the user chooses whether to enable screen guidance. */
+@Composable fun FirstUsePractice(modifier:Modifier=Modifier){
+    var enlarged by rememberSaveable{mutableStateOf(false)}
+    PagedBody(modifier.fillMaxWidth()){
+        PageHeading("누를 곳을 알려드려요")
+        Text(
+            if(enlarged) "연습 메모의 글자가 커졌어요." else "‘글자 크게’를 눌러 보세요.",
+            modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite},
+            style=MaterialTheme.typography.bodyLarge
+        )
+        Surface(shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surface){
+            Column(
+                Modifier.fillMaxWidth().padding(Foundation.PanelPaddingDp.dp),
+                verticalArrangement=Arrangement.spacedBy(Foundation.GapDp.dp)
+            ){
+                Text("연습 메모",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("오늘은 산책하는 날",style=if(enlarged) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.bodyLarge)
+                OutlinedButton(
+                    onClick={enlarged=!enlarged},
+                    modifier=Modifier.fillMaxWidth().heightIn(min=Foundation.TouchDp.dp),
+                    shape=MaterialTheme.shapes.medium,
+                    border=BorderStroke(
+                        if(enlarged) Foundation.BorderDp.dp else Foundation.FocusStrokeDp.dp,
+                        MaterialTheme.colorScheme.primary
+                    )
+                ){
+                    Text(if(enlarged) "다시 연습하기" else "글자 크게",style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
 /** A locally rendered scene. It has no speech recognizer, network, permission or Settings action. */
 @Composable fun IntroSimulation(frame:IntroFrame,modifier:Modifier=Modifier,motionEnabled:Boolean=true){
     BoxWithConstraints(modifier.clipToBounds().semantics{
@@ -180,9 +212,12 @@ private object IntroPresentation{
                     }
                 }
                 }
-                AssistantScrim(reveal,Modifier.matchParentSize())
+                AssistantScrim(reveal,Modifier.matchParentSize(),withHeader=frame.voiceVisible)
                 if(frame.voiceVisible){
-                    DemoListening(frame,Modifier.align(Alignment.BottomCenter).padding(12.dp).assistantReveal(reveal),if(stage==IntroStep.REVIEW)targetModifier()else Modifier,if(stage==IntroStep.LISTENING)focusModifier()else Modifier)
+                    VoiceInputLayout({},{},Modifier.fillMaxSize().padding(Foundation.SheetMarginDp.dp),reveal){
+                        DemoListening(frame,Modifier.assistantReveal(reveal),if(stage==IntroStep.REVIEW)targetModifier()else Modifier,
+                            if(stage==IntroStep.LISTENING)focusModifier()else Modifier)
+                    }
                 }else if(stage!=IntroStep.INVOKE){
                     val availableHeight=size.height
                     var sheetHeight by remember{mutableIntStateOf(0)}
@@ -263,7 +298,8 @@ private object IntroPresentation{
 
 @Composable private fun DemoListening(frame:IntroFrame,modifier:Modifier,send:Modifier,transcript:Modifier){
     val state=VoiceState(frame.voicePhase,frame.transcript,levels=frame.waveformLevels)
-    VoiceInputPanel(state,state.text.isNotBlank(),{},{},{},modifier=modifier.fillMaxWidth(),smoothWaveform=false,waveformGain=frame.waveformGain,sendModifier=send){
+    VoiceInputPanel(state,state.text.isNotBlank(),{},{},modifier=modifier.fillMaxWidth(),smoothWaveform=false,waveformGain=frame.waveformGain,
+        sendModifier=send){
         VoiceDraftEditor(TextFieldValue(state.text),{},modifier=transcript,readOnly=true)
     }
 }

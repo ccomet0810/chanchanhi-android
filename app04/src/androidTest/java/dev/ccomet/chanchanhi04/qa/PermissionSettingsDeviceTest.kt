@@ -31,7 +31,9 @@ class PermissionSettingsDeviceTest{
     private lateinit var automation:UiAutomation
     private fun ui(block:()->Unit)=i.runOnMainSync(block)
     private fun nodes():List<AccessibilityNodeInfo>{automation.clearCache();val result=mutableListOf<AccessibilityNodeInfo>();fun visit(node:AccessibilityNodeInfo?){node?:return;result+=node;repeat(node.childCount){visit(node.getChild(it))}};visit(automation.rootInActiveWindow);return result}
-    private fun node(text:String)=nodes().firstOrNull{it.isVisibleToUser&&(it.text?.toString()==text||it.contentDescription?.toString()==text)}
+    private fun node(text:String)=nodes().firstOrNull{
+        it.isVisibleToUser&&(it.text?.toString()?.lineSequence()?.any{line->line==text}==true||it.contentDescription?.toString()==text)
+    }
     private fun action(text:String):AccessibilityNodeInfo?{var n=node(text)?:return null;while(!n.isClickable)n=n.parent?:return null;return n}
     private fun await(message:String,condition:()->Boolean){val end=SystemClock.uptimeMillis()+12000;while(SystemClock.uptimeMillis()<end){if(condition())return;Thread.sleep(70)};capture("failure");error(message)}
     private fun click(text:String){repeat(30){val n=action(text);if(n!=null&&n.isEnabled&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;if(n==null)nodes().firstOrNull{it.isVisibleToUser&&it.isScrollable}?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);Thread.sleep(100)};error("Missing action: $text")}
@@ -58,17 +60,37 @@ class PermissionSettingsDeviceTest{
             await("Text link must navigate to the shared details page"){node("수집 내용")!=null}
             click("뒤로가기");await("Back must preserve participant context"){node("실험 참여 정보")!=null};capture("participant")
 
-            show{PermissionSettingsPage(SetupRequirement.SCREEN,true,{},{error("Ready settings must not open a setup request")})}
-            await("Ready screen service must be presented as complete"){node("화면 안내가 켜져 있어요.")!=null&&node("설치된 앱을 눌러주세요.")!=null}
-            assertNull(node("연결 확인 중"));assertNull(node("앱 권한 설정하기"));assertNotNull(action("확인"))
-            click("일시정지");capture("screen-ready")
-            click("이전 장면");await("Combined lesson must include moving PiP"){node("버튼을 가리면 끌어서 옮겨요")!=null}
-            click("이전 장면");await("Combined lesson must include resizing PiP"){node("두 손가락으로 크기를 바꿔요")!=null}
-            click("이전 장면");await("Combined lesson must include enlarging PiP"){node("작은 창을 두 번 누르면 커져요")!=null}
-            repeat(6){click("다음 장면");Thread.sleep(50)}
-            await("Combined lesson must finish with the protected Allow action"){node("허용을 눌러주세요.")!=null}
-            capture("screen-allow")
-            assertEquals("Viewing a settings lesson must not launch live PiP",originalPip,ScreenSetupHelp.active.value)
+            var connected by mutableStateOf(true)
+            val picked=mutableListOf<SetupRequirement>()
+            show{SettingsPage("설정",compact=true){
+                CompactSettingGroup("권한 및 호출"){
+                    CompactPermissionSettings(SetupSnapshot(screen=true,microphone=true,assistant=true),connected){picked.add(it)}
+                }
+                CompactSetting("참가 정보",Glyph.SCIENCE,{},"공개 시험")
+            }}
+            await("Compact settings must show the three ready states and participant name"){
+                listOf("연결됨","허용됨","사용 중","공개 시험").all{node(it)!=null}
+            }
+            listOf("화면 안내","마이크","버튼으로 부르기").forEach{assertNull(action(it))}
+            capture("compact-settings")
+            ui{connected=false}
+            await("Enabled but disconnected screen guidance must offer recovery"){node("연결 확인 필요")!=null}
+            click("화면 안내")
+            assertEquals(listOf(SetupRequirement.SCREEN),picked)
+
+            val completions=listOf(SetupRequirement.SCREEN to "화면 안내가 켜졌어요",
+                SetupRequirement.MICROPHONE to "마이크가 켜졌어요",
+                SetupRequirement.ASSISTANT to "버튼으로 부르기가 설정됐어요")
+            for((requirement,title) in completions){
+                if(requirement==SetupRequirement.MICROPHONE){
+                    show{MicrophonePreparationPage(MicrophonePermissionStatus.READY,{error("Already granted")},{},
+                        {},{},layout=PageLayout.SETTINGS,compact=true)}
+                }else{
+                    show{PermissionSettingsPage(requirement,true,{},{error("Already granted")},compact=true)}
+                }
+                await("Missing completion for ${requirement.name}"){node(title)!=null&&action("확인")!=null}
+                assertNull(node("잘하셨어요!"));assertNull(node("설정 예시 보기"))
+            }
 
             var ready by mutableStateOf(false);var retries=0
             show{PermissionSettingsPage(SetupRequirement.SCREEN,ready,{},{retries++},connecting=!ready)}
@@ -76,15 +98,16 @@ class PermissionSettingsDeviceTest{
             await("Unbound service must offer recovery instead of waiting forever"){action("설정에서 확인하기")?.isEnabled==true}
             capture("screen-recovery");click("설정에서 확인하기");assertEquals(1,retries)
             ui{ready=true}
-            await("A real connection must clear stale recovery copy"){node("화면 안내가 켜져 있어요.")!=null&&action("확인")?.isEnabled==true}
+            await("A real connection must clear stale recovery copy"){node("화면 안내가 켜졌어요")!=null&&action("확인")?.isEnabled==true}
             assertNull(node("화면 안내가 켜져 있지만 연결되지 않았어요."))
 
             show{PermissionSettingsPage(SetupRequirement.ASSISTANT,false,{},{error("Preview must not change the assistant")})}
-            await("Assistant lesson must start at settings search"){node("설정에서 어시스턴트를 검색해주세요.")!=null}
+            click("설정 예시 보기")
+            await("Assistant lesson must start at settings search"){node(PermissionLessonStep.ASSISTANT_SEARCH.caption)!=null}
             click("일시정지");capture("assistant-search")
             click("다음 장면");await("Search result missing"){node("디지털 어시스턴트 앱을 눌러주세요.")!=null}
             click("다음 장면");await("Default selection step missing"){node("기본 디지털 어시스턴트 앱을 눌러주세요.")!=null}
-            click("다음 장면");await("App selection step missing"){node("찬찬히를 눌러주세요.")!=null}
+            click("다음 장면");await("App selection step missing"){node(PermissionLessonStep.ASSISTANT_CHOOSE.caption)!=null}
             click("재생");Thread.sleep(1200);capture("assistant-choose")
             assertEquals(owner,AppRuntime.study.state.value);assertEquals(originalPip,ScreenSetupHelp.active.value)
         }finally{ui{host?.setContent{};host?.recreate()};i.removeMonitor(monitor)}

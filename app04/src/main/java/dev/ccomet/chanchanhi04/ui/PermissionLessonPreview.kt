@@ -29,30 +29,38 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ccomet.chanchanhi04.setup.*
 
 /** Silent explanations only; this player never opens settings or grants a permission. */
-@Composable fun PermissionLessonPreview(lesson:PermissionLesson,modifier:Modifier=Modifier,heading:@Composable ()->Unit={},captionBeforeScene:Boolean=false,autoPlay:Boolean=true){
+@Composable fun PermissionLessonPreview(lesson:PermissionLesson,modifier:Modifier=Modifier,heading:@Composable ()->Unit={},captionBeforeScene:Boolean=false,autoPlay:Boolean=true,
+    loop:Boolean=false,onPlayback:((Long)->Unit)?=null,suspended:Boolean=false,experiment:Boolean=false){
     val context=LocalContext.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val reduced=!ValueAnimator.areAnimatorsEnabled()||context.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
     var elapsed by rememberSaveable(lesson){mutableLongStateOf(lesson.startAt(lesson.initialIndex))}
     var playing by rememberSaveable(lesson){mutableStateOf(autoPlay&&!reduced)}
     LaunchedEffect(reduced){if(reduced)playing=false}
-    LaunchedEffect(playing,lifecycle,lesson){
-        if(!playing||!lifecycle.isAtLeast(Lifecycle.State.RESUMED))return@LaunchedEffect
+    LaunchedEffect(playing,lifecycle,lesson,loop,suspended){
+        if(suspended||!playing||!lifecycle.isAtLeast(Lifecycle.State.RESUMED))return@LaunchedEffect
         var before=withFrameMillis{it}
-        while(elapsed<lesson.totalMs){val now=withFrameMillis{it};elapsed=(elapsed+now-before).coerceAtMost(lesson.totalMs);before=now}
+        while(loop||elapsed<lesson.totalMs){
+            val now=withFrameMillis{it}
+            elapsed=lesson.positionAt(elapsed+(now-before),loop)
+            before=now
+        }
         playing=false
     }
+    if(onPlayback!=null)SideEffect{onPlayback(elapsed)}
     val index=lesson.indexAt(elapsed);val step=lesson.steps[index];val progress=lesson.progressAt(elapsed)
     SimulationPlayerLayout(modifier,heading=heading,scene={sceneModifier->
         when{
             step.pip!=null->PipTrainingPhone(step.pip,progress,sceneModifier)
-            step.screen!=null->ScreenSetupPhoneScene(step.screen,progress,sceneModifier,motion=!reduced)
+            step.screen!=null->ScreenSetupPhoneScene(step.screen,progress,sceneModifier,motion=!reduced,
+                experimentStep=step.takeIf{experiment})
             else->AssistantSetupPhoneScene(step,progress,sceneModifier,motion=!reduced)
         }
     },caption=step.caption,controls={
-        SimulationTransport(playing,elapsed>=lesson.totalMs,index>0,index<lesson.steps.lastIndex,
-            onPrevious={elapsed=lesson.startAt(index-1)},onNext={elapsed=lesson.startAt(index+1)},
-            onToggle={if(elapsed>=lesson.totalMs){elapsed=lesson.startAt(lesson.initialIndex);playing=true}else playing=!playing})
+        val toggle:()->Unit={if(elapsed>=lesson.totalMs){elapsed=lesson.startAt(lesson.initialIndex);playing=true}else playing=!playing}
+        if(experiment)ExperimentLessonControls(playing,lesson,index,progress,toggle){elapsed=lesson.startAt(it)}
+        else SimulationTransport(playing,elapsed>=lesson.totalMs,index>0,index<lesson.steps.lastIndex,
+            onPrevious={elapsed=lesson.startAt(index-1)},onNext={elapsed=lesson.startAt(index+1)},onToggle=toggle)
     },captionBeforeScene=captionBeforeScene)
 }
 

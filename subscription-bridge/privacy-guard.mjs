@@ -6,13 +6,15 @@ const RULES = [
   ['email', /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/],
   ['resident_id', /(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\s?[-–]?\s?[1-8]\d{6}(?!\d)/],
   ['card', /(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?!\d)/],
+  ['auth_code', /(?:인증\s*(?:번호|코드)|보안\s*코드|일회용\s*(?:비밀번호|코드)|\b(?:verification\s+code|security\s+code|one[- ]time\s+(?:password|code)|OTP)\b)(?:\s*(?:은|는|이|가|is\b))?[\s:\[(-]*\d{4,8}(?!\d)/i],
   ['phone', /(?<![\d+])(?:\+82[- ]?|0)1[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)/],
 ];
 
 /** 요청 본문 중 사용자·화면 자료(input 텍스트)만 검사한다. instructions와 스키마는 운영자가 만든 고정 문구다. */
 export function inputTexts(request) {
   const questions = request?.questions;
-  const content = questions ? request.input : request?.input?.[0]?.content;
+  const input = request?.input;
+  const content = typeof input === 'string' ? input : input?.[0]?.content;
   const texts = typeof content === 'string' ? [content] : [];
   if (Array.isArray(content)) {
     for (const part of content) if (part?.type === 'input_text' && typeof part.text === 'string') texts.push(part.text);

@@ -13,7 +13,12 @@ import dev.ccomet.chanchanhi04.MainActivity
 import dev.ccomet.chanchanhi04.VoiceInputActivity
 
 class AssistantService : VoiceInteractionService() {
-    override fun onReady() { super.onReady(); AppRuntime.initialize(this); setDisabledShowContext(VoiceInteractionSession.SHOW_WITH_SCREENSHOT) }
+    override fun onReady() {
+        super.onReady()
+        AppRuntime.initialize(this)
+        setDisabledShowContext(VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
+        AppRuntime.verifyExperimentSetup()
+    }
     override fun onLaunchVoiceAssistFromKeyguard() = Unit
 }
 class AssistantSessionService : VoiceInteractionSessionService() {

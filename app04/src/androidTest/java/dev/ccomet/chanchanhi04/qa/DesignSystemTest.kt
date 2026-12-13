@@ -15,6 +15,35 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class DesignSystemTest{
     private val i=InstrumentationRegistry.getInstrumentation()
+    @Test fun floatingControlsKeepTranslucentSurfacesAndOpaqueInk() {
+        i.runOnMainSync {
+            val context = i.targetContext
+            val density = context.resources.displayMetrics.density
+            val body = nativeGuidancePanel(context).apply {
+                addView(nativeGuidanceMessage(context,"‘모드 및 루틴’을 눌러 주세요."))
+            }
+            val panel = nativeGuidanceWindow(context,NativeSheetHeader(context,{},{}),body)
+            val settings = NativeActionButton(context,"설정",Glyph.SETTINGS,ActionStyle.GUIDE_CHROME){}
+            val end = nativeEndGuidanceButton(context){}
+            for (control in listOf(panel,settings,end)) {
+                val width = ((if (control === panel) 330 else 145) * density).toInt()
+                control.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((450*density).toInt(),View.MeasureSpec.AT_MOST))
+                control.layout(0,0,width,control.measuredHeight)
+                val bitmap = Bitmap.createBitmap(width,control.height,Bitmap.Config.ARGB_8888)
+                try {
+                    control.draw(Canvas(bitmap))
+                    val pixels = IntArray(bitmap.width*bitmap.height)
+                    bitmap.getPixels(pixels,0,width,0,0,width,bitmap.height)
+                    val filled = pixels.count { it ushr 24 > 0 }
+                    val translucent = pixels.count { it ushr 24 in 190..214 }
+                    assertTrue("Surface: $translucent / $filled",translucent > filled * .65)
+                    assertTrue("Text should stay opaque",pixels.count { it ushr 24 == 255 } > 30)
+                } finally { bitmap.recycle() }
+            }
+        }
+    }
+
     @Test fun constrainedGuidanceWindowKeepsItsEntireScrollViewportInsideTheBorder(){
         val source=i.targetContext
         for(scale in listOf(1f,2f))i.runOnMainSync{
@@ -62,7 +91,7 @@ class DesignSystemTest{
             val config=Configuration(source.resources.configuration).apply{fontScale=scale}
             val context=source.createConfigurationContext(config)
             val first=NativeActionButton(context,"다시 듣기",Glyph.REPEAT){}
-            val second=nativeEndGuidanceButton(context){}
+            val second=NativeActionButton(context,"안내 닫기",Glyph.CLOSE){}
             val group=NativeActionGroup(context,first,second)
             val width=(304*density).toInt();group.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1800,View.MeasureSpec.AT_MOST));group.layout(0,0,width,group.measuredHeight)
             val gap=if(first.top==second.top)second.left-first.right else second.top-first.bottom
@@ -83,7 +112,9 @@ class DesignSystemTest{
             assertTrue("The instruction must carry the strongest text emphasis",message.typeface.isBold&&message.textSize>primaryText.textSize)
             if(scale>=1.3f)assertTrue("Large text needs stacked actions",second.top>=first.bottom)
             val close=nativeEndGuidanceButton(context){}
-            assertEquals("안내 종료",close.label);assertEquals(ActionStyle.SECONDARY,close.style)
+            assertEquals("안내 종료",close.label);assertEquals(ActionStyle.GUIDE_CHROME,close.style)
+            close.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.AT_MOST),View.MeasureSpec.makeMeasureSpec(1800,View.MeasureSpec.AT_MOST))
+            assertTrue(close.measuredHeight>=(Foundation.HeaderTouchDp*density).toInt())
             val header=NativeSheetHeader(context,{},{})
             header.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1800,View.MeasureSpec.AT_MOST));header.layout(0,0,width,header.measuredHeight)
             assertEquals("Handle owns only its movement area",(48*context.resources.displayMetrics.density).toInt(),header.height)

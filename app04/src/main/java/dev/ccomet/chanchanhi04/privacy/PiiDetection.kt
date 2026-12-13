@@ -3,7 +3,7 @@ package dev.ccomet.chanchanhi04.privacy
 /** 온라인 AI로 보내기 전에 휴대폰에서 가리는 개인정보 종류입니다. */
 enum class PiiKind(val token: String) {
     NAME("이름"), PHONE("전화번호"), EMAIL("이메일"), RESIDENT_ID("주민번호"), CARD("카드번호"),
-    ACCOUNT("계좌번호"), ADDRESS("주소"), MONEY("금액"), IDENTIFIER("번호"),
+    ACCOUNT("계좌번호"), ADDRESS("주소"), MONEY("금액"), IDENTIFIER("번호"), AUTH_CODE("인증코드"),
 }
 
 /** [start, end) 범위의 개인정보 후보입니다. */
@@ -42,6 +42,12 @@ object PiiRules : PiiDetector {
         Regex("(?<![\\d.,])\\d{1,3}(?:,\\d{3})+\\s?원|(?<![\\d.,])\\d+(?:\\.\\d+)?\\s?(?:만|억|천)\\s?원|(?<![\\d.,])\\d{4,}\\s?원") to PiiKind.MONEY,
     )
 
+    // 일반 앱의 로그인·주문 화면에서도 인증번호는 값만 가리고 버튼·안내 문구는 유지한다.
+    private val authCode = Regex(
+        """(?:인증\s*(?:번호|코드)|보안\s*코드|일회용\s*(?:비밀번호|코드)|\b(?:verification\s+code|security\s+code|one[- ]time\s+(?:password|code)|OTP)\b)(?:\s*(?:은|는|이|가|is\b))?[\s:\[(-]*(\d{4,8})(?!\d)""",
+        RegexOption.IGNORE_CASE,
+    )
+
     // "김민수님", "이영희 씨", "박지훈에게/한테/께" 처럼 호칭·조사 앞에 오는 한국어 이름
     private val honorificName = Regex("(?<![가-힣])((?:${compoundSurnames.joinToString("|")})[가-힣]{1,2}|$surnameClass[가-힣]{1,2})(?=\\s?(?:님|씨|에게|한테|께서|께|선생님|고객님))")
     private val notNames = setOf("고객", "회원", "관리", "사용", "이용", "담당", "선생", "기사", "상담", "대표", "부모", "선배", "후배", "여러분", "이분", "그분", "저분", "어머", "아버", "이모", "고모", "삼촌", "할머", "할아", "주인", "판매", "구매", "배송", "운영",
@@ -58,6 +64,10 @@ object PiiRules : PiiDetector {
             // 계좌번호는 숫자 10자리 이상만 본다. 날짜(2026-11-23)·시각·버전 번호는 제외된다.
             if (kind == PiiKind.ACCOUNT && it.value.count(Char::isDigit) < 10) return@forEach
             found += PiiSpan(it.range.first, it.range.last + 1, kind)
+        }
+        authCode.findAll(text).forEach { match ->
+            val digits = match.groups[1]!!
+            found += PiiSpan(digits.range.first, digits.range.last + 1, PiiKind.AUTH_CODE)
         }
         honorificName.findAll(text).forEach { m ->
             val name = m.groups[1]!!

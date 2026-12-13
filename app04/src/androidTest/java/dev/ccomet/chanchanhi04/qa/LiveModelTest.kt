@@ -74,6 +74,7 @@ class LiveModelTest {
         val next=find(automation.rootInActiveWindow){it.isClickable && it.text?.toString()?.replace(Regex("\\s+")," ")=="다음 단계"}!!
         next.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         await("결과 확인을 마치지 못함"){AppRuntime.loop.state.value.phase==Phase.COMPLETE}
+        AppRuntime.log.awaitWrites()
         assertTrue(AppRuntime.log.rows.value.any{it.kind=="model_response"})
         assertTrue(AppRuntime.loop.state.value.screen!!.elements.any{it.label=="시험 결과 화면"})
         automation.takeScreenshot()?.let { bitmap -> instrumentation.targetContext.openFileOutput("v04-complete.png",0).use {bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)};bitmap.recycle() }
@@ -104,6 +105,7 @@ class LiveModelTest {
             val image=kotlinx.coroutines.runBlocking {kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){AppRuntime.service!!.capture()} }
             val call=kotlinx.coroutines.runBlocking {AppRuntime.model.next(AgentRequest("이 공개 시험 화면의 다음 단계 버튼을 누르는 방법을 알려줘",emptyList(),image.observation,emptyList(),0,image))}
             assertTrue(call.callId.isNotBlank())
+            AppRuntime.log.awaitWrites()
             val transport=AppRuntime.log.rows.value.last{it.kind=="model_transport"}.let{org.json.JSONObject(it.json).getJSONObject("data")}
             assertTrue(transport.getBoolean("hasImage"));assertTrue(transport.getInt("payloadBytes")<=250000)
             AppRuntime.log.event("public_image_check_passed",mapOf("tool" to call.tool.name,"imageWidth" to image.imageWidth,"imageHeight" to image.imageHeight))

@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100dp" android:height="32dp"
+    android:viewportWidth="451" android:viewportHeight="144">
+    <path android:fillColor="@color/ic_launcher_background"
+        android:pathData="M44 0 H100 A44 44 0 0 1 144 44 V100 A44 44 0 0 1 100 144 H44 A44 44 0 0 1 0 100 V44 A44 44 0 0 1 44 0Z"/>
+    <group android:scaleX="0.11483254" android:scaleY="0.11483254">
+        <path android:fillColor="@color/brand_tap_ring"
+            android:pathData="M508 753 A267 267 0 1 1 768 584 Q735 583 703 605 L679 564 A176 176 0 1 0 499 662 L550 751 Q528 754 508 753Z"/>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M464 535 C415 457 530 390 578 466 L708 666 C727 615 789 595 833 649 C861 615 914 619 946 666 C1008 757 1026 873 955 963 C866 1079 687 1106 572 985 C544 956 524 944 497 932 L454 912 C375 876 421 753 505 781 L592 816 Q626 826 611 790Z"/>
+    </group>
+    <group android:translateX="171" android:translateY="22">
+        <path android:strokeColor="@color/ic_launcher_background" android:strokeWidth="11.8"
+            android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M28 10H36 M11 27H52 M32 28Q31 45 10 54 M32 28Q33 44 52 52 M71 11V62 M71 36H85 M23 69V81Q23 88 30 88H74"/>
+        <group android:translateX="96">
+            <path android:strokeColor="@color/ic_launcher_background" android:strokeWidth="11.8"
+                android:strokeLineCap="round" android:strokeLineJoin="round"
+                android:pathData="M28 10H36 M11 27H52 M32 28Q31 45 10 54 M32 28Q33 44 52 52 M71 11V62 M71 36H85 M23 69V81Q23 88 30 88H74"/>
+        </group>
+        <group android:translateX="192">
+            <path android:strokeColor="@color/ic_launcher_background" android:strokeWidth="11.8"
+                android:strokeLineCap="round" android:strokeLineJoin="round"
+                android:pathData="M27 13H37 M8 31H56 M76 11V89 M13.5 64 A18.5 18.5 0 1 0 50.5 64 A18.5 18.5 0 1 0 13.5 64Z"/>
+        </group>
+    </group>
+</vector>

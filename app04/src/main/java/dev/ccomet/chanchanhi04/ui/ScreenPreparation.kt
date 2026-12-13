@@ -46,20 +46,23 @@ import dev.ccomet.chanchanhi04.platform.AppRuntime
 
 @Composable internal fun ScreenAccessInstructions(){
     Text("접근성에서 ‘설치된 앱’ 또는 ‘설치된 서비스’를 찾아주세요.",style=MaterialTheme.typography.bodyLarge)
-    Text("찬찬히 화면 안내를 켠 뒤 이 앱으로 돌아오세요.",style=MaterialTheme.typography.bodyLarge)
+    val service = stringResource(dev.ccomet.chanchanhi04.R.string.accessibility_name)
+    Text("‘$service’를 켠 뒤 이 앱으로 돌아오세요.",style=MaterialTheme.typography.bodyLarge)
 }
 
-@Composable internal fun ScreenAccessHelpPage(onBack:()->Unit,onRetry:()->Unit,onPreview:()->Unit){
+@Composable internal fun ScreenAccessHelpPage(onBack:()->Unit,onRetry:()->Unit,onPreview:()->Unit,compactSettings:Boolean=false){
     var page by rememberSaveable{mutableIntStateOf(0)}
     val accessibilityName=stringResource(dev.ccomet.chanchanhi04.R.string.accessibility_name)
     val previous:()->Unit={if(page>0)page-=1 else onBack()}
-    val compact=compactPageActions()
+    val compact=compactSettings||compactPageActions()
+    val label=if(page<2)"다음 도움말" else "설정 다시 열기"
+    val next:()->Unit={if(page<2)page++ else onRetry()}
     BackHandler(page>0,onBack=previous)
-    SettingsPage("화면 안내 도움말",if(compact)previous else onBack,actions={
-        JourneyActions(if(page<2)"다음 도움말" else "설정 다시 열기",{if(page<2)page++ else onRetry()},
-            onPrevious=previous.takeUnless{compact})
+    SettingsPage("화면 안내 도움말",if(compact)previous else onBack,compact=compactSettings,actions={
+        if(compactSettings)SettingsPageAction(label,Glyph.NEXT,next,compact=true)
+        else JourneyActions(label,next,onPrevious=previous.takeUnless{compact})
     }){
-        key(page){PagedBody(Modifier.fillMaxSize()){
+        key(page){PagedBody(Modifier.fillMaxSize(),showPager=!compactSettings){
             when(page){
                 0->{PageHeading("찬찬히가 목록에 없어요");ScreenAccessInstructions()}
                 1->{PageHeading("허용을 누를 수 없어요")
