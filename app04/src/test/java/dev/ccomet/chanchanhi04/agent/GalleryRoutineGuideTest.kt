@@ -39,6 +39,44 @@ class GalleryRoutineGuideTest {
         "자동 회전","화면 방향 동작 삭제","루틴이 종료될 때","동작 1개")
     private val draft = labels.mapIndexed { index,text -> node(index,text) } + node(15,"저장","textview")
 
+    @Test fun renamedAppConditionMustStillMatchItsRemovalControl() {
+        val variant = page(*draft.map { it.copy(label=it.label.replace("앱 실행", "앱 열기")) }.toTypedArray())
+        assertTrue(route.localOnly(variant))
+        assertNull(route.guide(variant.copy(elements=variant.elements.map {
+            if (it.label == "앱 열기 조건 삭제") it.copy(label="시간 조건 삭제") else it
+        })))
+        assertEquals(15,route.guide(variant)?.nodeId)
+    }
+
+    @Test fun navigationOmitsNotificationsImagesAndFullPreviousScreens() {
+        val gear = node(2,"설정","settings_button")
+        val shade = page(node(1,"알림 본문"),gear).copy(packageName="com.android.systemui")
+        val old = page(node(3,"앱 선택"),node(4,"다른 앱"))
+        val previous = Exchange(ToolCall("a",Tool.OBSERVE,"확인"),
+            ToolResult("a","ok","확인",old,listOf(AppEntry("sample.test","다른 앱"))))
+        val base = AgentRequest("갤러리",emptyList(),shade,List(8){ previous },1,ScreenImage(old,"image",1,1))
+        val request = GalleryNavigation.request(base,"메뉴를 다시 찾아 주세요.")
+        assertEquals(listOf(gear),request.screen.elements)
+        assertEquals(3,request.omittedExchanges)
+        assertTrue(request.history.all { it.result.observation == null && it.result.apps.isEmpty() })
+        assertNull(request.image)
+        assertTrue(route.localOnly(old))
+        assertTrue(route.localOnly(page(node(2,"검색","search_src_text").copy(editable=true,hasInput=true))))
+        assertTrue(route.localOnly(page(node(3,"비공개").copy(editable=true,hasInput=false))))
+    }
+
+    @Test fun navigationRequiresCurrentMenuAndRejectsDialogsTogglesAndGuessedCoordinates() {
+        val menu = page(node(1,"화면 방향"),node(2,"삭제"),node(3,"다른 설정").copy(checked=0))
+        val call = ToolCall("c",Tool.GUIDE,"탐색",menu.id,1,action=Action.TAP)
+        assertNull(GalleryNavigation.rejection(menu,call))
+        for (bad in listOf(call.copy(snapshotId=9),call.copy(nodeId=2),call.copy(nodeId=3),call.copy(nodeId=8),
+                call.copy(region=NodeBounds(0,0,100,100)),call.copy(action=Action.INPUT),call.copy(tool=Tool.CAPTURE_SCREEN))) {
+            assertNotNull(GalleryNavigation.rejection(menu,bad))
+        }
+        assertTrue(route.localOnly(page(node(2,"권한","alertTitle"))))
+        assertTrue(route.localOnly(menu.copy(packageName="another.package")))
+    }
+
     @Test fun saveCardLeavesBothS23RowsAndTheSaveButtonVisibleOnlyWhenItFits() {
         val screen = page(*draft.map { node ->
             when (node.label) {
@@ -113,6 +151,56 @@ class GalleryRoutineGuideTest {
         }
         assertNull(route.guide(list))
         assertTrue(route.atRoutineList)
+    }
+
+    private val searchField = node(1,"검색","search_src_text").copy(
+        role="AutoCompleteTextView",editable=true,hasInput=false)
+    private val voiceSearch = node(2,"음성 검색","search_voice_btn").copy(role="ImageButton")
+    private val host = node(3,"","scrollview").copy(role="ScrollView",clickable=false,
+        scrollable=true,bounds=NodeBounds(0,0,1080,2300))
+    private val list = node(4,"","recycler_view").copy(role="RecyclerView",path=host.path+"/0",
+        clickable=false,scrollable=true,bounds=NodeBounds(0,360,1080,2280))
+    private fun menu(field: Element, vararg entries: Element) = page(field,voiceSearch,host,list,*entries)
+    private fun option(text: String) = node(5,text,"title").copy(path=list.path+"/0",bounds=NodeBounds(50,900,900,1020))
+
+    @Test fun emptySamsungSearchAllowsScrollingAndSelectingTheCorrectRoutineMenuItem() {
+        for ((heading,target) in listOf("언제 실행할까요?" to "앱 실행","무엇을 할까요?" to "화면 방향")) {
+            val guide = GalleryRoutineGuide()
+            val title = node(6,heading)
+            val swipe = requireNotNull(guide.guide(menu(searchField,title)))
+            assertEquals(Action.SWIPE_UP,swipe.action)
+            assertEquals(list.id,swipe.nodeId)
+            val item = option(target)
+            val tap = requireNotNull(guide.guide(menu(searchField,title,item)))
+            assertEquals(Action.TAP,tap.action)
+            assertEquals(item.id,tap.nodeId)
+        }
+    }
+
+    @Test fun routineMenuRejectsUnverifiedInputsAndUnidentifiedOrConflictingLists() {
+        val title = node(6,"언제 실행할까요?")
+        val item = option("앱 실행")
+        for (field in listOf(searchField.copy(resource="routine:id/other",role="EditText"),
+            searchField.copy(hasInput=true),searchField.copy(hasInput=null))) {
+            assertNull(route.guide(menu(field,title,item)))
+            assertTrue(route.visualTargets().isEmpty())
+        }
+        assertNull(GalleryRoutineGuide().guide(menu(searchField,item)))
+        assertNull(route.guide(menu(searchField,title,node(7,"무엇을 할까요?"),item)))
+        assertTrue(route.visualTargets().isEmpty())
+    }
+
+    @Test fun collapsedMenuUsesTheValidatedWindowAndIgnoresTheSearchFieldAsATarget() {
+        val title = node(6,"언제 실행할까요?")
+        val field = searchField.copy(resource="routine:id/menu_search_input",label="[가림]")
+        val item = option("앱 실행")
+        assertEquals(Action.SWIPE_UP,route.guide(menu(field,title))?.action)
+        assertEquals(item.id,route.guide(menu(field,item))?.nodeId)
+        assertNull(route.guide(menu(field,item).copy(windowId=99)))
+        assertNull(route.guide(menu(field,title,item,searchField.copy(id=7))))
+        assertNull(route.guide(menu(field,title,item,node(8,"저장"))))
+        assertNull(route.guide(menu(field,title,item,item.copy(id=7))))
+        assertTrue(route.visualTargets().isEmpty())
     }
 
     @Test fun displayCategoryAndDirectRecommendationAreBothSupported() {

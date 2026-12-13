@@ -11,8 +11,8 @@ android {
         applicationId = "dev.ccomet.chanchanhi"
         minSdk = 26
         targetSdk = 36
-        versionCode = 78
-        versionName = "0.4.74"
+        versionCode = 79
+        versionName = "0.4.75"
         buildConfigField("boolean", "COMPACT_GUIDANCE", "true")
         buildConfigField("boolean", "DIRECT_NAVIGATION", providers.gradleProperty("directNavigation").map(String::toBoolean).orElse(true).get().toString())
         buildConfigField("boolean", "COMPACT_FIRST_CLOUD", providers.gradleProperty("compactFirstCloud").map(String::toBoolean).orElse(true).get().toString())

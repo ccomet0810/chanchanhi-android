@@ -28,7 +28,11 @@ internal class GalleryRoutineGuide {
         SAVE("루틴 저장을 마쳤다면 찬찬히로 돌아가 주세요.")
     }
     private var page = Page.ENTRY
+    // A collapsed header can hide the title while scrolling, but only in the same list window.
+    private var menuWindow: Int? = null
     private var proposedSave: String? = null
+    private var saveTapped = false
+    private val navigation = mutableListOf<RouteMemory.Step>()
     var savePresented = false
         private set
     var atRoutineList = false
@@ -37,6 +41,48 @@ internal class GalleryRoutineGuide {
     // A proposal can be discarded if the window changes before the pointer is displayed.
     fun presented(call: ToolCall) {
         if (call.callId == proposedSave) savePresented = true
+    }
+
+    fun tapped(call: ToolCall) {
+        if (savePresented && call.callId == proposedSave) saveTapped = true
+    }
+
+    fun stage(step: RouteMemory.Step) {
+        // A detour followed by a return to the same page replaces that branch.
+        val earlier = navigation.indexOfFirst { it.from == step.from }
+        if (earlier >= 0) navigation.subList(earlier, navigation.size).clear()
+        if (navigation.size < 12) navigation += step
+    }
+
+    fun rememberIfSaved(list: Observation, memory: RouteMemory): Boolean {
+        if (!saveTapped || !atRoutineList || list.elements.none {
+                it.visible && it.galleryKey == "routine_main_item_title" && it.galleryCaption.contains("갤러리")
+            }) return false
+        // Swipes and private pickers separate independently verified navigation edges.
+        var saved = false
+        for (step in navigation) if (memory.commit(listOf(step))) saved = true
+        navigation.clear()
+        return saved
+    }
+
+    /** Only navigation is delegated. Never send app pickers, named drafts or confirmation dialogs. */
+    fun localOnly(screen: Observation): Boolean {
+        if (page == Page.SAVE || screen.packageName !in GalleryNavigation.packages) return true
+        val nodes = screen.elements.filter { it.visible }
+        if (nodes.any { it.galleryKey in dialogTitleIds || it.role.endsWith("Dialog") ||
+                it.resource?.startsWith("android:id/button") == true || it.editable && it.hasInput == true }) return true
+        if (screen.packageName != PACKAGE) return false
+        if (nodes.any { it.galleryKey in pickerCountIds || it.galleryKey == "edit_routine_name" ||
+                it.editable && (it.hasInput != false || it.galleryKey?.contains("search") != true) ||
+                it.role in setOf("CheckBox", "RadioButton") ||
+                it.galleryCaption in setOf("앱 선택", "완료", "확인", "루틴 편집", "루틴 수정") }) return true
+        val draft = nodes.any { it.galleryCaption == "저장" || it.galleryCaption == "취소" }
+        return draft && nodes.none { it.galleryCaption in addCondition || it.galleryCaption in addAction }
+    }
+
+    fun preparingNavigation() {
+        visual = emptySet()
+        hint = "다음 메뉴를 찾지 못했어요. 목록을 조금 움직인 뒤 다시 확인해 주세요."
     }
     fun recheckDraft(call: ToolCall, latest: Observation) {
         // A toolbar animation may invalidate the proposed Save. Run all draft checks
@@ -61,6 +107,8 @@ internal class GalleryRoutineGuide {
     }
 
     fun guide(screen: Observation): ToolCall? {
+        val sameMenuWindow = menuWindow == screen.windowId
+        menuWindow = null
         visual = emptySet()
         atRoutineList = false
         hint = if (savePresented) Page.SAVE.hint
@@ -170,8 +218,10 @@ internal class GalleryRoutineGuide {
             return show(app, "‘갤러리’를 선택해 주세요. 앱을 사용하는 동안 적용돼요.", Page.APPS)
         }
 
-        if (has("완료") || has("확인") || nodes.any { it.editable }) return null
+        if (has("완료") || has("확인")) return null
+        val fields = nodes.filter { it.editable }
         if (has("저장") || has("취소") && nodes.any { it.galleryCaption in create }) {
+            if (fields.isNotEmpty()) return null
             page = Page.EDIT
             hint = "새 루틴의 조건과 동작을 확인해 주세요. 설정이 다르면 저장하지 마세요."
             if (nodes.count { it.galleryCaption in create } != 1 || !has("저장") || !has("취소") ||
@@ -184,8 +234,9 @@ internal class GalleryRoutineGuide {
                 if (emptyAction.size != 1 || actions.isNotEmpty()) return null
                 return show(emptyCondition.singleOrNull(), "‘언제 실행할까요?’ 아래에서 조건을 추가해 주세요.", Page.CONDITION)
             }
-            if (one("갤러리") == null || one("앱 실행") == null ||
-                conditions.singleOrNull()?.galleryCaption !in setOf("앱 실행 조건 삭제", "앱 실행 조건 제거")) return null
+            val appCondition = one("앱 실행", "앱 열기", "앱을 열 때")?.galleryCaption ?: return null
+            if (one("갤러리") == null ||
+                conditions.singleOrNull()?.galleryCaption !in setOf("$appCondition 조건 삭제", "$appCondition 조건 제거")) return null
             if (actions.isEmpty() && emptyAction.isNotEmpty()) {
                 return show(emptyAction.singleOrNull(), "‘무엇을 할까요?’ 아래에서 동작을 추가해 주세요.", Page.ACTION)
             }
@@ -199,6 +250,7 @@ internal class GalleryRoutineGuide {
         }
 
         if (mode != null && tab != null) {
+            if (fields.isNotEmpty()) return null
             page = Page.TABS
             hint = page.hint
             val add = nodes.filter { it.galleryCaption in create &&
@@ -209,12 +261,22 @@ internal class GalleryRoutineGuide {
 
         // A list heading can disappear on scroll. Only reuse the previous list type when the
         // search control is still present; never let a stale page choose between conflicting headings.
-        val conditions = nodes.any { it.galleryCaption.removeSuffix("?") in conditionTitles }
-        val actions = nodes.any { it.galleryCaption.removeSuffix("?") in actionTitles ||
-            it.galleryCaption == "디스플레이" && (it.galleryKey == "collapsing_appbar_extended_subtitle" || it.display?.heading == true) }
-        val search = nodes.any { it.galleryKey == "action_search" || it.clickable && it.galleryCaption == "검색" }
+        // Some One UI versions keep an empty search field in both menus. Never treat
+        // arbitrary editors, a search query, or the field's own label as list evidence.
+        val conditions = nodes.any { !it.editable && it.galleryCaption.removeSuffix("?") in conditionTitles }
+        val actions = nodes.any { !it.editable && (it.galleryCaption.removeSuffix("?") in actionTitles ||
+            it.galleryCaption == "디스플레이" && (it.galleryKey == "collapsing_appbar_extended_subtitle" || it.display?.heading == true)) }
+        if (conditions && actions) return null
+        val field = fields.singleOrNull()
+        if (fields.isNotEmpty()) {
+            if (field == null || field.hasInput != false || !field.enabled) return null
+            val searchField = field.galleryKey == "search_src_text" ||
+                (field.galleryKey?.split('_')?.contains("search") == true &&
+                    (field.role == "AutoCompleteTextView" || field.galleryCaption == "검색"))
+            if (!searchField || !(conditions || actions || sameMenuWindow)) return null
+        }
+        val search = field != null || nodes.any { it.galleryKey == "action_search" || it.clickable && it.galleryCaption == "검색" }
         page = when {
-            conditions && actions -> return null
             conditions -> Page.CONDITION
             actions -> Page.ACTION
             search && page == Page.APPS && has("앱 실행") -> Page.CONDITION
@@ -225,6 +287,7 @@ internal class GalleryRoutineGuide {
                 return null
             }
         }
+        if (complete) menuWindow = screen.windowId
         hint = page.hint
         val target = when (page) {
             Page.CONDITION -> {

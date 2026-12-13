@@ -200,12 +200,23 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
     private fun rememberTap(before: Observation?, after: Observation, call: ToolCall, target: Element?, verified: Boolean) {
         val memory = activeRoutes() ?: return
         val hit = replay
-        if (hit != null && !memory.matches(hit, after)) invalidateReplay()
+        if (hit != null && !memory.matches(hit, after)) {
+            invalidateReplay()
+            if (gallery != null) return
+        }
         replay = null
         if (!verified || before == null || target == null || before.epoch != after.epoch ||
             before.packageName != after.packageName || after.id <= before.id || routeSteps.size >= 12) {
             FirstGuideTiming.route(state.value.sessionId, "route_incomplete_tap")
             clearSegment()
+            return
+        }
+        gallery?.let { routine ->
+            if (call.guideSource == GuideSource.MODEL && before.packageName == GalleryRoutineGuide.PACKAGE &&
+                !routine.localOnly(after)) {
+                memory.stageForGoal(before, call.copy(snapshotId = before.id, nodeId = target.id), after)
+                    ?.let(routine::stage)
+            }
             return
         }
         val tail = routeTail
@@ -269,13 +280,13 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         gallery = if (galleryTask) GalleryRoutineGuide() else null
         localOfferWindow = null
         sessionMemory = when {
-            waitForUser != null || gallery != null -> null
+            waitForUser != null -> null
             sessionRoutes != null -> sessionRoutes.invoke()
             else -> routes
         }
         trackRoute = sessionMemory != null && allowRoutes()
         if (!trackRoute) sessionMemory = null
-        resolveFirstGoal = trackRoute
+        resolveFirstGoal = trackRoute && gallery == null
         resolveKnown(null)
         wasLocallyClarified = false
         loggedDisabledLookup = false
@@ -425,6 +436,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         }
         if (matches && event.kind == expectedKind) {
             observedAction=call.callId
+            if (call.action == Action.TAP) gallery?.tapped(call)
             settle(call, "action_observed", "대상에서 ${event.kind} 사건을 관찰했습니다. 성공 여부는 새 관찰로 판단하세요.")
         }
     }
@@ -494,6 +506,9 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
     private fun returnFromRoutine(stable: Observation? = null): Boolean {
         val route = gallery?.takeIf { it.savePresented } ?: return false
         val ended = stable != null && route.atRoutineList
+        if (ended) activeRoutes()?.let {
+            if (route.rememberIfSaved(stable, it)) routeEvent("route_saved")
+        }
         val message = if (ended) "루틴 안내가 끝났어요." else route.help()
         image = null
         targetElement = null
@@ -609,6 +624,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
         job = scope.launch {
             // Consume only the fresh result acquired immediately before this loop. Never cache across user waits.
             var collected = firstObservation
+            var navigationRejection: String? = null
             try {
                 while (token == generation && state.value.phase == Phase.THINKING) {
                     if (++automaticTools > 12) {
@@ -643,8 +659,13 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                     val scopedRequest = knownGoal?.let {
                         request.copy(resolvedGoal = it.guideGoal, resolvedGoalPackage = it.appPackage)
                     } ?: request
+                    val route = gallery
+                    val localOnly = route?.localOnly(screen) == true
                     val memory = activeRoutes()
-                    if (memory == null) traceSkippedLookup("disabled",screen)
+                    if (localOnly) {
+                        replay = null
+                        traceSkippedLookup("verification_pending", screen)
+                    } else if (memory == null) traceSkippedLookup("disabled",screen)
                     else {
                         val previous = routeSteps.lastOrNull()
                         val tail = routeTail
@@ -670,14 +691,40 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                         } else searchForTurn(memory,screen)
                         skipReplayOnce = false
                     }
-                    val route = gallery
                     val call = try {
                         if (route == null) replay?.call ?: withTimeout(45000) { model.next(scopedRequest) }
                         else {
-                            val step = route.guide(screen)
-                            if (step == null || recentGuides.count { (call, before) ->
+                            fun repeated(step: ToolCall) = step.tool == Tool.GUIDE &&
+                                recentGuides.count { (call, before) ->
                                     call.action == step.action && call.nodeId == step.nodeId && before.sameContent(screen)
-                                } >= 2) {
+                                } >= 2
+                            val step = if (localOnly) route.guide(screen) else {
+                                route.preparingNavigation()
+                                replay?.call?.let {
+                                    if (repeated(it) || GalleryNavigation.rejection(screen, it) != null) invalidateReplay()
+                                }
+                                val candidate = replay?.call ?: try {
+                                    withTimeoutOrNull(45000) {
+                                        model.next(GalleryNavigation.request(request, navigationRejection))
+                                            .copy(guideSource = GuideSource.MODEL)
+                                    }
+                                } catch (_: java.io.IOException) { null }
+                                if (token != generation) return@launch
+                                // An offline fallback can only propose an independently verified menu.
+                                val proposal = candidate ?: route.guide(screen)
+                                val reason = proposal?.let {
+                                    if (repeated(it)) "같은 화면에서 진행되지 않았습니다. 다른 방법을 찾으세요."
+                                    else GalleryNavigation.rejection(screen, it)
+                                }
+                                if (reason != null && candidate != null && navigationRejection == null) {
+                                    navigationRejection = reason
+                                    skipReplayOnce = true
+                                    continue
+                                }
+                                navigationRejection = null
+                                proposal?.takeIf { reason == null }
+                            }
+                            if (step == null || repeated(step)) {
                                 // A new window can initially expose only the toolbar. Recheck once before
                                 // removing the pointer. Never guess a global rotation switch or create twice.
                                 delay(ActionSettleMs)
@@ -761,7 +808,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
 
     private fun ToolCall.needsStablePage(screen: Observation) =
         guideSource == GuideSource.ASSISTANT_PICKER ||
-            (guideSource == GuideSource.GALLERY_ROUTINE && screen.packageName == GalleryRoutineGuide.PACKAGE)
+            (gallery != null && screen.packageName == GalleryRoutineGuide.PACKAGE)
 
     private suspend fun execute(call: ToolCall, original: Observation): Observation? {
         fun result(status: String, detail: String, screen: Observation? = null, apps: List<AppEntry> = emptyList()) {
@@ -1026,7 +1073,7 @@ class AgentLoop(private val scope: CoroutineScope, private val model: AgentModel
                         adjustedOnPanel = true
                     } else clearSegment()
                 } else if (trackRoute && localQuestion == null && !(fontChange != null && before != null && FontSizePanel.read(before) != null)) {
-                    val namedArrival = status == "screen_changed" && !matchedAction &&
+                    val namedArrival = gallery == null && status == "screen_changed" && !matchedAction &&
                         stageNamedArrival(before, observed, call, previousTarget)
                     if (!namedArrival) rememberTap(before, observed, call, previousTarget, verified && matchedAction && call.action == Action.TAP)
                 }

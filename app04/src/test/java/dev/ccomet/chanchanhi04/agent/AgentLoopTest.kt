@@ -91,33 +91,101 @@ class AgentLoopTest {
         assertTrue(model.requests.isEmpty())
     }
 
-    @Test fun guidedGallerySkipsLearnedRoutesAndModelAndStopsOnAnUnknownPanel() = runTest {
-        val device = Device(screen(pkg="com.sec.android.app.launcher"))
+    private fun modelTap(request: AgentRequest, index: Int, target: Element) = guide(request,index).copy(
+        nodeId=target.id,instruction="‘${target.label}’을 눌러 주세요.",
+        expectedChange="선택한 화면이 열려요.",guideSource=GuideSource.MODEL)
+
+    @Test fun galleryNavigationUsesModelAcrossHomeSettingsAndVariantMenusWithoutLeakingTaskScope() = runTest {
+        val device = Device(screen(pkg="com.sec.android.app.launcher",nodes=listOf(node(label="설정"))))
         val log = Recorder()
         var lookups = 0
-        val model = Model { request, i -> guide(request,i) }
+        val model = Model { request, i -> modelTap(request,i,request.screen.elements.last()) }
         val loop = AgentLoop(backgroundScope,model,device,log,sessionRoutes={ lookups++; null })
         loop.start("갤러리 앱 자동 회전", galleryTask=true)
         runCurrent()
-        assertEquals(Action.QUICK_SETTINGS,loop.state.value.pending?.action)
-        val cue = GestureMapping.resolve(Action.QUICK_SETTINGS,null,1080,2340)!!
-        assertTrue(cue.start.x > 800)
-        device.current = screen(2,"com.android.systemui",listOf(node(label="세로")))
+        assertEquals(1,lookups)
+        assertEquals(GuideSource.MODEL,loop.state.value.pending?.guideSource)
+        device.current = screen(2,"com.android.settings",listOf(
+            node(label="모드 및 루틴").copy(resource="android:id/title")))
         loop.onObservation(device.current)
         advanceTimeBy(2000); runCurrent()
-        assertEquals(Phase.PAUSED,loop.state.value.phase)
-        assertNull(loop.state.value.target)
-        assertEquals(0,lookups)
-        assertTrue(model.requests.isEmpty())
-        device.current = screen(3,"com.android.settings",listOf(
-            node(label="모드 및 루틴").copy(resource="android:id/title")))
-        loop.resume(); runCurrent()
-        assertEquals(GuideSource.GALLERY_ROUTINE,loop.state.value.pending?.guideSource)
-        assertEquals("gallery_routine",log.trace("guide_presented").last()["source"])
+        assertEquals(GuideSource.MODEL,loop.state.value.pending?.guideSource)
+        val appCondition = routineNode(4,"앱 열기","condition_label")
+        device.current = screen(3,GalleryRoutineGuide.PACKAGE,listOf(
+            routineNode(1,"언제 작동하나요?"),
+            routineNode(2,"검색","search_src_text").copy(role="AutoCompleteTextView",editable=true,hasInput=false),
+            routineNode(3,"음성 검색","search_voice_btn"),appCondition))
+        loop.onObservation(device.current)
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(listOf(1L,2L,3L),model.requests.map { it.screen.id })
+        assertTrue(model.requests.all { it.galleryTask })
+        assertEquals(appCondition.bounds,loop.state.value.target)
+        assertEquals(appCondition.id,loop.state.value.pending?.nodeId)
+        assertEquals(listOf("model","model","model"),log.trace("guide_presented").map { it["source"] })
         loop.start("다른 요청")
         runCurrent()
-        assertEquals(1,lookups)
-        assertEquals(1,model.requests.size)
+        assertEquals(2,lookups)
+        assertEquals(4,model.requests.size)
+        assertFalse(model.requests.last().galleryTask)
+    }
+
+    @Test fun galleryRejectsGlobalRotationTilesAndAsksTheModelForASafeTarget() = runTest {
+        for (label in listOf("세로","자동 회전")) {
+            val tile = node(label=label)
+            val gear = node(2,"설정").copy(resource="com.android.systemui:id/settings_button",
+                bounds=NodeBounds(810,90,950,210))
+            val device = Device(screen(pkg="com.android.systemui",nodes=listOf(tile,gear)))
+            val model = Model { request,i -> modelTap(request,i,if (i==1) tile else gear) }
+            val log = Recorder()
+            val loop = AgentLoop(backgroundScope,model,device,log)
+            loop.start("갤러리 앱 자동 회전",galleryTask=true)
+            advanceTimeBy(2000); runCurrent()
+            assertEquals(2,model.requests.size)
+            assertTrue(model.requests.all { it.galleryTask })
+            assertEquals(gear.id,log.trace("guide_presented").single()["nodeId"])
+            assertEquals(gear.bounds,loop.state.value.target)
+            assertFalse(device.spoken.any { "‘$label’을 눌러" in it })
+        }
+    }
+
+    @Test fun galleryPrematureFinishPausesAfterTwoRejectionsAndCanResume() = runTest {
+        val device = Device(screen(pkg="com.android.settings",nodes=listOf(
+            node(label="모드 및 루틴").copy(resource="android:id/title"))))
+        val model = Model { request,i ->
+            if (i<=2) finishAt(request,i) else modelTap(request,i,request.screen.elements.single())
+        }
+        val log = Recorder()
+        val loop = AgentLoop(backgroundScope,model,device,log)
+        loop.start("갤러리 앱 자동 회전",galleryTask=true)
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(2,model.requests.size)
+        assertEquals(Phase.PAUSED,loop.state.value.phase)
+        assertFalse(loop.state.value.routineReturn)
+        assertNull(loop.state.value.target)
+        assertFalse(log.events.any { it.first=="completed" })
+        loop.resume()
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(3,model.requests.size)
+        assertTrue(model.requests.last().galleryTask)
+        assertEquals(GuideSource.MODEL,loop.state.value.pending?.guideSource)
+    }
+
+    @Test fun galleryPickerAndOrientationDialogStillUseLocalStateChecks() = runTest {
+        val gallery = routineNode(3,"갤러리","app_name")
+        val radio = routineNode(2,"자동 회전","rotation_radio_auto_rotate").copy(role="RadioButton",checked=0)
+        val picker = screen(pkg=GalleryRoutineGuide.PACKAGE,nodes=listOf(
+            routineNode(1,"0개 선택됨","selected_count"),routineNode(2,"완료","done_button").copy(enabled=false),gallery))
+        val dialog = screen(pkg=GalleryRoutineGuide.PACKAGE,nodes=listOf(
+            routineNode(1,"화면 방향","alertTitle"),radio,routineNode(3,"완료","button1")))
+        for ((current,target) in listOf(picker to gallery,dialog to radio)) {
+            val model = Model { _,_ -> error("Local verification required") }
+            val loop = AgentLoop(backgroundScope,model,Device(current),Recorder())
+            loop.start("갤러리 앱 자동 회전",galleryTask=true)
+            runCurrent()
+            assertEquals(GuideSource.GALLERY_ROUTINE,loop.state.value.pending?.guideSource)
+            assertEquals(target.id,loop.state.value.pending?.nodeId)
+            assertTrue(model.requests.isEmpty())
+        }
     }
 
     private fun routineNode(id:Int, label:String, key:String="textview") = node(id,label).copy(
@@ -134,6 +202,83 @@ class AgentLoopTest {
         routineNode(1,"모드","title").copy(selected=false),routineNode(2,"루틴","title").copy(selected=true),
         routineNode(3,"루틴 만들기","menu_add_routine"),routineNode(4,"갤러리","routine_main_item_title")
     )).copy(windowId=6)
+
+    @Test fun galleryRemembersVerifiedMenuAcrossAnOptionalScrollOnlyAfterSave() = runTest {
+        checkGalleryReplay(scroll=false,save=true)
+        checkGalleryReplay(scroll=true,save=true)
+    }
+
+    @Test fun galleryCancelOrMissingSavedGalleryNeverCommitsTheMenu() = runTest {
+        checkGalleryReplay(scroll=true,save=false)
+        checkGalleryReplay(scroll=false,save=true,listed=false)
+    }
+
+    private fun TestScope.checkGalleryReplay(scroll:Boolean,save:Boolean,listed:Boolean=true) {
+        val goal = "갤러리에서 사진을 볼 때만 화면이 자동 회전하도록 설정하고 싶어요."
+        val category = routineNode(2,"디스플레이","category_title")
+        val source = screen(pkg=GalleryRoutineGuide.PACKAGE,nodes=listOf(routineNode(1,"무엇을 할까요?"),category))
+        val list = routineNode(3,"목록","actions_list").copy(role="RecyclerView",scrollable=true,
+            clickable=false,bounds=NodeBounds(0,280,1080,1790))
+        val direction = routineNode(4,"화면 방향","action_title")
+        val heading = routineNode(1,"디스플레이","toolbar_title").copy(clickable=false)
+        val menu = source.copy(id=2,windowId=5,elements=listOf(heading,list,direction))
+        val dialog = source.copy(id=4,windowId=6,elements=listOf(routineNode(1,"화면 방향","alertTitle"),
+            routineNode(2,"자동 회전","rotation_radio_auto_rotate").copy(role="RadioButton",checked=1),
+            routineNode(3,"완료","button1")))
+        val device = Device(source)
+        val memory = RouteMemory.inMemory()
+        val log = Recorder()
+        val model = Model { request,i ->
+            val target = request.screen.elements.last()
+            if (target.scrollable) guide(request,i,Action.SWIPE_UP).copy(nodeId=target.id,instruction="목록을 위로 밀어 주세요.")
+            else modelTap(request,i,target)
+        }
+        val loop = AgentLoop(backgroundScope,model,device,log,sessionRoutes={memory})
+        var serial = 0L
+        fun interact(id:Int,after:Observation,kind:String="click") {
+            val before = device.current
+            val target = before.elements.single { it.id == id }
+            loop.onInteraction(UserInteraction(++serial,before.packageName,before.windowId,target.path,target.resource,kind))
+            device.current = after
+            loop.onObservation(after)
+            advanceTimeBy(2000); runCurrent()
+        }
+        loop.start(goal,galleryTask=true)
+        runCurrent()
+        assertEquals(category.id,loop.state.value.pending?.nodeId)
+        interact(category.id,if (scroll) menu.copy(elements=listOf(heading,list)) else menu)
+        if (scroll) {
+            assertEquals(Action.SWIPE_UP,loop.state.value.pending?.action)
+            interact(list.id,menu.copy(id=3),"scroll")
+        }
+        assertEquals(direction.id,loop.state.value.pending?.nodeId)
+        interact(direction.id,dialog)
+        assertEquals(3,loop.state.value.pending?.nodeId)
+        interact(3,galleryDraft().copy(id=5,windowId=7))
+        assertEquals(15,loop.state.value.pending?.nodeId)
+        assertNull(memory.lookup(goal,source))
+        val result = galleryList()
+        interact(if (save) 15 else 2,result.copy(id=6,elements=result.elements.filter { listed || it.id != 4 }))
+        assertTrue(loop.state.value.routineReturn)
+        val learned = save && listed
+        assertEquals(learned,log.events.any { it.first=="route_saved" })
+        assertEquals(learned,memory.lookup(goal,source)!=null)
+        val calls = model.requests.size
+        val moved = category.copy(bounds=NodeBounds(50,580,900,680))
+        device.current = source.copy(id=7,elements=listOf(source.elements.first(),moved))
+        loop.start(goal,galleryTask=true)
+        runCurrent()
+        assertEquals(if (learned) "route_memory" else "model",log.trace("guide_presented").single()["source"])
+        assertEquals(if (learned) calls else calls+1,model.requests.size)
+        assertEquals(moved.bounds,loop.state.value.target)
+        if (learned) {
+            device.current = device.current.copy(id=8,elements=listOf(source.elements.first().copy(label="추천 동작"),moved))
+            loop.start(goal,galleryTask=true)
+            runCurrent()
+            assertEquals("model",log.trace("guide_presented").single()["source"])
+            assertEquals(calls+1,model.requests.size)
+        }
+    }
 
     @Test fun gallerySaveThenNameAndListEndsGuidanceWithoutStartingAnotherRoutine() = runTest {
         val device = Device(galleryDraft())

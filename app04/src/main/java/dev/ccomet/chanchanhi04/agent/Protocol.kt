@@ -56,7 +56,9 @@ data class AgentRequest(val goal: String, val plan: List<PlanStep>, val screen: 
                         val history: List<Exchange>, val omittedExchanges: Int, val image: ScreenImage?, val lastModelError: String? = null,
                         val userAnswers: List<UserAnswer> = emptyList(), val taskContext:String? = null,
                         val sessionId: String? = null, val resolvedGoal: String? = null,
-                        val resolvedGoalPackage: String? = null)
+                        val resolvedGoalPackage: String? = null,
+                        /** Local experiment routing only. AgentJson does not expose this flag. */
+                        val galleryTask: Boolean = false)
 class ModelOutputFailure(val reason: String) : IllegalStateException("AI 답변 형식을 다시 확인하고 있어요.")
 class ObservationUnavailable(val reason:String):IllegalStateException("이 화면의 정보를 읽을 수 없어요. 설정을 마친 뒤 다시 확인해주세요.")
 
